@@ -23,6 +23,7 @@ import {
   isAgentPane,
   sendText,
   readPane,
+  readVisiblePane,
   spawnViewPane,
   closePane,
   setIndication,
@@ -32,6 +33,7 @@ import {
 } from "./src/tmux.js"
 import { createTask, getTask, updateTask, listTasks, waitTask, resolveTaskId, stateDir } from "./src/tasks.js"
 import { assertDelegateAllowed, policyLimits, canDelegate, normalizeName } from "./src/policy.js"
+import { upsertAgent, findRegisteredAgent, listRegistry } from "./src/registry.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -281,6 +283,34 @@ function loadSkillContent() {
   }
 }
 
+function extractAnswer(before, after, promptText) {
+  const clean = (line) =>
+    String(line)
+      .replace(/[▄█╹▀]+$/g, "")
+      .replace(/\s+$/, "")
+  const beforeCounts = new Map()
+  for (const line of String(before).split("\n")) {
+    const key = clean(line).trim()
+    if (key) beforeCounts.set(key, (beforeCounts.get(key) || 0) + 1)
+  }
+  const prompt = String(promptText || "").trim()
+  const out = []
+  for (const raw of String(after).split("\n")) {
+    const line = clean(raw).trim()
+    if (!line) continue
+    if (prompt && line.includes(prompt)) continue
+    if (/^(Build ·|Tokens?:|\+ Tokens:|✓ Server|⦿ UI|Time to first draw|Model ·)/.test(line)) continue
+    if (/^[+\-]?\s*\d+ (thought|thoughts|command|commands|step|steps|edit|edits)\b/i.test(line)) continue
+    if (/^[┃│╹▀━]+$/.test(line)) continue
+    if ((beforeCounts.get(line) || 0) > 0) {
+      beforeCounts.set(line, beforeCounts.get(line) - 1)
+      continue
+    }
+    out.push(line.replace(/^[┃│]\s?/, ""))
+  }
+  return out.filter((x) => x && !/^[+\-]?\s*$/.test(x))
+}
+
 function paneToSessionID(pane) {
   if (!pane) return null
   for (const info of sessionInfo.values()) {
@@ -318,7 +348,7 @@ async function waitForScreenStable(pane, baseline, timeoutMs) {
     await sleep(1000)
     let current = ""
     try {
-      current = readPane(pane, 200)
+      current = readVisiblePane(pane)
     } catch {
       break
     }
@@ -1031,15 +1061,35 @@ function registerTools(ctx, config) {
       execute: async (input) => {
         const pane = resolveTarget(input?.target)
         await populateSessions(ctx)
-        const sid = paneToSessionID(pane)
-        const timeout = Math.min(Math.max(Number(input?.timeout_ms) || 120000, 1000), 600000)
-        const baseline = readPane(pane, 200)
+        const baseline = readVisiblePane(pane)
         const started = Date.now()
+        const timeout = clampTimeout(config, input?.timeout_ms, 120000)
         sendText(pane, input?.text)
+        let sid = paneToSessionID(pane)
+        // Если pane был на стартовом экране (ещё без сессии) — ждём появления сессии,
+        // чтобы дождаться execution.succeeded, а не только стабилизации экрана.
+        for (let i = 0; i < 12 && !sid; i += 1) {
+          await sleep(300)
+          await populateSessions(ctx)
+          try {
+            const fresh = resolveTarget(pane.id)
+            sid = paneToSessionID(fresh)
+          } catch {
+            break
+          }
+        }
         let replied = false
         if (sid) replied = await waitForSessionReply(sid, started, timeout)
         if (!replied && !sid) replied = await waitForScreenStable(pane, baseline, timeout)
-        const out = readPane(pane, 200)
+        await sleep(300)
+        const screen = readVisiblePane(pane)
+        const answer = extractAnswer(baseline, screen, input?.text)
+        const fallback = screen
+          .split("\n")
+          .map((l) => l.replace(/[▄█╹▀]+$/g, "").trimEnd())
+          .filter((l) => l.trim())
+          .slice(-15)
+        const text = answer.length ? answer.join("\n") : fallback.join("\n")
         return {
           content:
             JSON.stringify(
@@ -1054,7 +1104,7 @@ function registerTools(ctx, config) {
               2,
             ) +
             "\n---\n" +
-            out,
+            text,
         }
       },
     })
@@ -1160,18 +1210,51 @@ function discoverAndRegister(config) {
   const prefix = String(config?.auto_name_prefix || "Агент")
   const added = []
   for (const pane of panes) {
-    if (pane.name) continue
-    let n = 1
-    let name = `${prefix}-${n}`
-    while (used.has(normalizeName(name))) {
-      n += 1
+    if (pane.name) {
+      // синхронизируем персистентный реестр (имя/роль/caps/каталог/title)
+      upsertAgent({
+        name: pane.name,
+        role: pane.role || "",
+        capabilities: capsList(pane),
+        directory: pane.path,
+        title: pane.title,
+      })
+      continue
+    }
+
+    let name = ""
+    let role = pane.role || "agent"
+    let capabilities
+    let restored = false
+
+    // 1) пробуем восстановить из реестра (после потери tmux/переезда на хост)
+    const reg = findRegisteredAgent({ directory: pane.path, title: pane.title })
+    if (reg && !used.has(normalizeName(reg.name))) {
+      name = reg.name
+      role = reg.role || role
+      capabilities = reg.capabilities || []
+      restored = true
+    } else {
+      // 2) иначе — авто-имя Агент-N
+      let n = 1
       name = `${prefix}-${n}`
+      while (used.has(normalizeName(name))) {
+        n += 1
+        name = `${prefix}-${n}`
+      }
     }
     try {
-      setName(pane.id, name, pane.role || "agent")
+      setName(pane.id, name, role, capabilities)
       used.add(normalizeName(name))
-      added.push({ pane: pane.id, name })
-      debugLog(`auto-register pane=${pane.id} name=${name}`, config)
+      upsertAgent({
+        name,
+        role,
+        capabilities: capabilities || [],
+        directory: pane.path,
+        title: pane.title,
+      })
+      added.push({ pane: pane.id, name, role, restored })
+      debugLog(`auto-register pane=${pane.id} name=${name} restored=${restored}`, config)
     } catch (error) {
       console.error(`[tmux-agents] auto-register ${pane.id} failed: ${error?.message || error}`)
     }

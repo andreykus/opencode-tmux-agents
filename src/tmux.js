@@ -149,6 +149,11 @@ export function readPane(pane, lines = 80) {
   return tmux(["capture-pane", "-p", "-t", pane.id, "-S", `-${count}`])
 }
 
+/** Только видимый экран pane (без scrollback-истории). */
+export function readVisiblePane(pane) {
+  return tmux(["capture-pane", "-p", "-t", pane.id])
+}
+
 export function closePane(paneId) {
   try {
     tmux(["kill-pane", "-t", paneId])
