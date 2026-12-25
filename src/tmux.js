@@ -19,6 +19,7 @@ export const PANE_FORMAT = [
   "#{@tmux_agents_session}",
   "#{@tmux_agents_state}",
   "#{@tmux_agents_name}",
+  "#{@tmux_agents_role}",
 ].join("\t")
 
 const PANE_FIELDS = [
@@ -32,6 +33,7 @@ const PANE_FIELDS = [
   "agentSession",
   "state",
   "name",
+  "role",
 ]
 
 export function tmux(args, input) {
@@ -117,7 +119,7 @@ export function resolveTarget(target, panes = listPanes()) {
 }
 
 export function formatPane(pane) {
-  const nick = pane.name ? `[${pane.name}] ` : ""
+  const nick = pane.name ? `[${pane.name}${pane.role ? `/${pane.role}` : ""}] ` : ""
   const state = pane.state ? ` [${pane.state}]` : ""
   return `${nick}${pane.id} | ${pane.command} | ${pane.title || ""}${state} | ${pane.path || ""}`
 }
@@ -224,10 +226,13 @@ export function setIndication(paneId, state, config) {
  * Задать человекочитаемое имя агента (никнейм) на pane.
  * Хранится в pane option @tmux_agents_name; если в окне один pane — переименовывает и окно.
  */
-export function setName(paneId, name) {
+export function setName(paneId, name, role) {
   const value = String(name ?? "").trim()
   if (!value) throw new Error("name пустой")
   tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_name", value])
+  if (role !== undefined) {
+    tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_role", String(role ?? "").trim()])
+  }
   try {
     const windowId = tmux(["display-message", "-p", "-t", paneId, "#{window_id}"]).trim()
     const sameWindow = listPanes().filter((p) => p.windowId === windowId)

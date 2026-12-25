@@ -29,13 +29,26 @@ description: Общение с другими OpenCode-агентами чере
 
 ## Сценарий «Огонёк → Зеленушка»
 
-1. `tmux_agents_name({ name: "Огонёк" })` — назвать эту сессию (координатор).
-2. `tmux_agents_list` → найти pane исполнителя; `tmux_agents_name({ target: "%6", name: "Зеленушка" })`.
+1. `tmux_agents_name({ name: "Огонёк", role: "coordinator" })` — назвать эту сессию (координатор).
+2. `tmux_agents_list` → найти pane исполнителя;
+   `tmux_agents_name({ target: "%6", name: "Зеленушка", role: "executor" })`.
 3. В цикле поручений:
-   - `tmux_agents_ask({ target: "зеленушка", text: "<поручение>" })` → получить ответ/результат;
-   - обработать ответ, обновить свой план/статус и выдать следующее поручение;
-   - если нужен только статус — `tmux_agents_read({ target: "зеленушка" })`.
+   - `tmux_agents_delegate({ target: "зеленушка", task: "<поручение>", title: "..." })` —
+     создаёт `task_id`, шлёт задачу в pane и ждёт `tmux_agents_reply`; возвращает
+     `{ task_id, status, result, replied, timed_out }`;
+   - обработать `result`, обновить свой план/статус и выдать следующее поручение;
+   - если поручение длинное и вернулся `timed_out: true` — проверить позже
+     `tmux_agents_tasks({ status: "pending" })` или `tmux_agents_tasks()`;
+   - быстрый вопрос по экрану — `tmux_agents_ask({ target: "зеленушка", text: "..." })`.
 4. Состояние «зеленушки» видно в `tmux_agents_list` (`[working]`, `[permission]`, `[done]`, ...).
+
+### Протокол задачи (обязателен для исполнителя)
+
+Получив в tmux сообщение `[tmux-agents task <task_id>] от <имя>`:
+
+1. Выполни поручение.
+2. Вызови `tmux_agents_reply({ task_id: "<task_id>", status: "done" | "failed", result: "<итог>" })`.
+   Результат сохраняется в файле задачи, координатор получит его из `delegate`.
 
 ## Порядок
 

@@ -4,9 +4,9 @@ import { parsePanes, resolveTarget, isAgentPane } from "../src/tmux.js"
 import { mergeConfig, DEFAULT_CONFIG } from "../src/config.js"
 
 const sample = [
-  "%5\tmain\t1.3\t@1\topencode\tOC | Общение\t/home/a/SDLC\tses_abc\tworking\tОгонёк",
-  "%6\tmain\t1.2\t@1\topencode\tOC | Спека\t/home/a/bivcode\tses_def\tpermission\tЗеленушка",
-  "%2\tmain\t1.1\t@1\tbash\takustov-nb\t/home/a\t\t\t",
+  "%5\tmain\t1.3\t@1\topencode\tOC | Общение\t/home/a/SDLC\tses_abc\tworking\tОгонёк\tcoordinator",
+  "%6\tmain\t1.2\t@1\topencode\tOC | Спека\t/home/a/bivcode\tses_def\tpermission\tЗеленушка\texecutor",
+  "%2\tmain\t1.1\t@1\tbash\takustov-nb\t/home/a\t\t\t\t",
 ].join("\n")
 
 test("parsePanes разбирает поля pane", () => {
@@ -16,7 +16,9 @@ test("parsePanes разбирает поля pane", () => {
   assert.equal(panes[0].agentSession, "ses_abc")
   assert.equal(panes[0].state, "working")
   assert.equal(panes[0].name, "Огонёк")
+  assert.equal(panes[0].role, "coordinator")
   assert.equal(panes[1].state, "permission")
+  assert.equal(panes[1].role, "executor")
   assert.equal(panes[2].agentSession, "")
 })
 

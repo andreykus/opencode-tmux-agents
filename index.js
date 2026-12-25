@@ -28,6 +28,7 @@ import {
   setIndication,
   setName,
 } from "./src/tmux.js"
+import { createTask, getTask, updateTask, listTasks, waitTask } from "./src/tasks.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -292,6 +293,20 @@ async function waitForScreenStable(pane, baseline, timeoutMs) {
   return false
 }
 
+function currentAgentName(ctx, toolCtx) {
+  const sid = toolCtx?.sessionID
+  if (!sid) return "unknown"
+  const pid = findSessionPane(sid)
+  if (!pid) return "unknown"
+  try {
+    const panes = listPanes()
+    const pane = panes.find((p) => p.id === pid)
+    return pane?.name || pid
+  } catch {
+    return pid
+  }
+}
+
 async function registerSkill(ctx) {  if (!ctx?.skill || typeof ctx.skill.transform !== "function") return
   const skill = loadSkillContent()
   if (!skill) return
@@ -392,11 +407,12 @@ function registerTools(ctx, config) {
     editor.add({
       name: "tmux_agents_name",
       description:
-        "Задать/изменить человекочитаемое имя (никнейм) агента/pane: например «огонёк», «зеленушка». После этого по имени работают tmux_agents_send/read/ask/close. Без target — текущая сессия.",
+        "Задать/изменить человекочитаемое имя (никнейм) агента/pane: например «огонёк», «зеленушка», и роль (coordinator/executor/...). После этого по имени работают tmux_agents_send/read/ask/close/delegate. Без target — текущая сессия.",
       input: {
         type: "object",
         properties: {
           name: { type: "string", description: "Имя агента, например Огонёк" },
+          role: { type: "string", description: "Роль, например coordinator или executor" },
           target: { type: "string", description: "id pane / имя / подстрока title/path; по умолчанию — текущая сессия" },
         },
         required: ["name"],
@@ -414,10 +430,115 @@ function registerTools(ctx, config) {
           if (!pid) throw new Error("не нашёл pane текущей сессии; укажи target")
           pane = resolveTarget(pid)
         }
-        const saved = setName(pane.id, name)
+        const saved = setName(pane.id, name, input?.role)
         return {
-          content: JSON.stringify({ named: true, pane: pane.id, name: saved }, null, 2),
+          content: JSON.stringify(
+            { named: true, pane: pane.id, name: saved, role: input?.role ?? pane.role ?? "" },
+            null,
+            2,
+          ),
         }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_delegate",
+      description:
+        "Надёжное поручение другому агенту по имени/target: создаёт задачу (task_id), шлёт её в tmux-pane и ждёт tmux_agents_reply (структурированный status/result). Возвращает результат задачи или timeout. Исполнитель обязан вызвать tmux_agents_reply({task_id, status, result}).",
+      input: {
+        type: "object",
+        properties: {
+          target: { type: "string", description: "Имя агента, id pane (%6) или подстрока title/path" },
+          task: { type: "string", description: "Текст поручения/вопроса" },
+          title: { type: "string", description: "Краткий заголовок задачи" },
+          timeout_ms: { type: "number", description: "Сколько ждать ответа, мс (по умолчанию 300000)" },
+        },
+        required: ["target", "task"],
+        additionalProperties: false,
+      },
+      execute: async (input, toolCtx) => {
+        const pane = resolveTarget(input?.target)
+        await populateSessions(ctx)
+        const from = currentAgentName(ctx, toolCtx)
+        const to = pane.name || pane.id
+        const timeout = Math.min(Math.max(Number(input?.timeout_ms) || 300000, 1000), 3600000)
+        const task = createTask({ from, to, text: input?.task, title: input?.title })
+        const note =
+          `[tmux-agents task ${task.id}] от ${from}\n` +
+          `${String(input?.task || "")}\n` +
+          `---\n` +
+          `Когда выполнишь, вызови инструмент tmux_agents_reply с ` +
+          `task_id="${task.id}", status="done" (или "failed") и result="краткий итог/ссылки".`
+        sendText(pane, note)
+        const { task: doneTask, timedOut } = await waitTask(task.id, { timeoutMs: timeout })
+        return {
+          content: JSON.stringify(
+            {
+              task_id: task.id,
+              from,
+              to,
+              pane: pane.id,
+              replied: !timedOut,
+              timed_out: timedOut,
+              status: doneTask?.status || task.status,
+              result: doneTask?.result || "",
+              error: doneTask?.error || "",
+            },
+            null,
+            2,
+          ),
+        }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_reply",
+      description:
+        "Ответить на поручение tmux_agents_delegate: сохранить статус задачи (done/failed) и result. Вызывай, когда получил сообщение `[tmux-agents task <id>] ...` и выполнил его.",
+      input: {
+        type: "object",
+        properties: {
+          task_id: { type: "string", description: "ID задачи (полный или префикс)" },
+          status: { type: "string", enum: ["done", "failed"], description: "Итог: done или failed (по умолчанию done)" },
+          result: { type: "string", description: "Результат/ответ" },
+          error: { type: "string", description: "Текст ошибки при status=failed" },
+        },
+        required: ["task_id"],
+        additionalProperties: false,
+      },
+      execute: async (input) => {
+        const status = input?.status === "failed" ? "failed" : "done"
+        const updated = updateTask(input.task_id, {
+          status,
+          result: String(input?.result ?? ""),
+          error: String(input?.error ?? ""),
+          completedAt: Date.now(),
+        })
+        return { content: JSON.stringify(updated, null, 2) }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_tasks",
+      description:
+        "Список задач/поручений между агентами (id, статус, от кого/кому, заголовок, результат). Фильтр status: pending | done | failed.",
+      input: {
+        type: "object",
+        properties: {
+          status: { type: "string", description: "Фильтр по статусу: pending | done | failed" },
+          limit: { type: "number", description: "Сколько последних задач показать (по умолчанию 20)" },
+        },
+        additionalProperties: false,
+      },
+      execute: async (input) => {
+        const tasks = listTasks({ status: input?.status, limit: Number(input?.limit) || 20 })
+        if (!tasks.length) return { content: "задач нет" }
+        const lines = tasks.map((t) => {
+          const result = t.result ? ` → ${String(t.result).slice(0, 200)}` : ""
+          const err = t.error ? ` ! ${String(t.error).slice(0, 120)}` : ""
+          return `${t.id} | ${t.status} | ${t.from} → ${t.to}${t.title ? ` | ${t.title}` : ""}${result}${err}`
+        })
+        return { content: lines.join("\n") }
       },
     })
 

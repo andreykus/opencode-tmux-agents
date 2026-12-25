@@ -28,13 +28,18 @@ set -g pane-border-format '#{?@tmux_agents_name,#{@tmux_agents_name} · ,}#{pane
 ### Сценарий «координатор → исполнитель»
 
 ```
-tmux_agents_name({ name: "Огонёк" })                          # эта сессия — координатор
-tmux_agents_name({ target: "%6", name: "Зеленушка" })         # исполнитель
-tmux_agents_ask({ target: "зеленушка", text: "<поручение>" }) # ждёт ответ и возвращает экран
-tmux_agents_read({ target: "зеленушка" })                     # если нужен только статус
+tmux_agents_name({ name: "Огонёк", role: "coordinator" })     # эта сессия — координатор
+tmux_agents_name({ target: "%6", name: "Зеленушка", role: "executor" })
+tmux_agents_delegate({ target: "зеленушка", task: "<поручение>", title: "..." })
+tmux_agents_tasks()                                           # статусы задач
 ```
 
-Дальше «Огонёк» в цикле: даёт поручение → получает результат из `ask` → обновляет свой процесс/план → даёт следующее поручение. Состояние исполнителя видно в `tmux_agents_list` (`[working]` / `[permission]` / `[done]` / ...).
+Протокол: `delegate` создаёт задачу, шлёт в tmux сообщение `[tmux-agents task <id>] ...` и ждёт
+ответа; исполнитель после работы вызывает `tmux_agents_reply({ task_id, status: "done"|"failed", result })`.
+Результат хранится в `~/.local/state/opencode/tmux-agents/tasks/<id>.json` (структурированно, без парсинга экрана).
+`tmux_agents_ask` остаётся для быстрых вопросов по экрану.
+
+Дальше «Огонёк» в цикле: даёт поручение → получает результат → обновляет свой процесс/план → даёт следующее поручение. Состояние исполнителя видно в `tmux_agents_list` (`[working]` / `[permission]` / `[done]` / ...).
 
 ### 2. Авто-панели субагентов (opentmux-стиль)
 - на `session.created` с `parentID` открывается tmux-pane с `opencode --session <child-id>` (live-вывод)
