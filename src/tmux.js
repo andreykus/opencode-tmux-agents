@@ -213,6 +213,38 @@ export function spawnViewPane({ sessionID, title, config, targetPane }) {
   return { paneId, existing: false }
 }
 
+/** Запустить новый OpenCode-агент в tmux (новое окно или pane) с именем/ролью/capabilities. */
+export function launchAgentWindow({
+  name,
+  role,
+  capabilities,
+  directory,
+  command,
+  targetSession,
+  targetPane,
+  mode = "window",
+}) {
+  const cmd = String(command || "opencode")
+  const isPane = mode === "pane"
+  const args = isPane
+    ? ["split-window", "-d", "-P", "-F", "#{pane_id}"]
+    : ["new-window", "-d", "-P", "-F", "#{pane_id}"]
+  if (isPane) {
+    const target = targetPane || process.env.TMUX_PANE
+    if (target) args.push("-t", target)
+  } else {
+    if (targetSession) args.push("-t", targetSession)
+    if (name) args.push("-n", String(name))
+  }
+  if (directory) args.push("-c", String(directory))
+  args.push(cmd)
+  const paneId = tmux(args).trim()
+  if (!paneId) throw new Error("tmux не вернул pane_id")
+  const finalName = String(name || "Агент").trim()
+  setName(paneId, finalName, role ?? "agent", capabilities)
+  return { paneId, name: finalName }
+}
+
 export function setIndication(paneId, state, config) {
   if (!paneId || !state) return
   const indicator = config?.indication?.[state]

@@ -28,6 +28,7 @@ import {
   setIndication,
   setName,
   notifyPane,
+  launchAgentWindow,
 } from "./src/tmux.js"
 import { createTask, getTask, updateTask, listTasks, waitTask, resolveTaskId, stateDir } from "./src/tasks.js"
 import { assertDelegateAllowed, policyLimits, canDelegate, normalizeName } from "./src/policy.js"
@@ -765,6 +766,126 @@ function registerTools(ctx, config) {
               count: results.length,
               replied: results.filter((r) => r.replied).length,
               results,
+            },
+            null,
+            2,
+          ),
+        }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_launch",
+      description:
+        "Запустить нового OpenCode-агента в tmux (новое окно или pane), задать имя, роль и capabilities и при желании сразу отправить init_prompt. Новый агент сразу виден в list/roster и получает индикацию состояния.",
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Имя нового агента, например Синеглазка" },
+          role: { type: "string", description: "Роль (по умолчанию agent)" },
+          capabilities: { type: "array", items: { type: "string" }, description: "Умения/возможности" },
+          directory: { type: "string", description: "Каталог запуска (по умолчанию — текущий) " },
+          command: { type: "string", description: "Команда запуска (по умолчанию opencode)" },
+          mode: { type: "string", enum: ["window", "pane"], description: "Новое окно (по умолчанию) или pane" },
+          session: { type: "string", description: "tmux-сессия для mode=window (по умолчанию текущая)" },
+          init_prompt: { type: "string", description: "Начальное сообщение/задача, отправить агенту после старта" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      execute: async (input, toolCtx) => {
+        const directory =
+          input?.directory || toolCtx?.directory || ctx?.location?.directory || process.cwd()
+        const role = input?.role || "agent"
+        const launched = launchAgentWindow({
+          name: input.name,
+          role,
+          capabilities: Array.isArray(input?.capabilities) ? input.capabilities : undefined,
+          directory,
+          command: input?.command,
+          targetSession: input?.session,
+          targetPane: process.env.TMUX_PANE,
+          mode: input?.mode || "window",
+        })
+        if (input?.init_prompt) {
+          // Дать TUI подняться, затем отправить стартовую задачу.
+          const deadline = Date.now() + 15000
+          while (Date.now() < deadline) {
+            await sleep(500)
+            try {
+              const p = listPanes().find((x) => x.id === launched.paneId)
+              if (p && isAgentPane(p)) break
+            } catch {
+              // ignore
+            }
+          }
+          await sleep(1200)
+          try {
+            sendText(resolveTarget(launched.paneId), input.init_prompt)
+          } catch (error) {
+            console.error(`[tmux-agents] init_prompt failed: ${error?.message || error}`)
+          }
+        }
+        return {
+          content: JSON.stringify(
+            {
+              launched: true,
+              pane: launched.paneId,
+              name: launched.name,
+              role,
+              directory,
+              mode: input?.mode || "window",
+              init_prompt_sent: Boolean(input?.init_prompt),
+            },
+            null,
+            2,
+          ),
+        }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_init",
+      description:
+        "Инициализировать/переинициализировать существующий pane как агента: задать имя, роль, capabilities и при желании отправить init_prompt. Удобно для безымянного pane или смены роли.",
+      input: {
+        type: "object",
+        properties: {
+          target: { type: "string", description: "Имя, id pane (%2) или подстрока title/path" },
+          name: { type: "string", description: "Имя агента (если не задано — оставить текущее)" },
+          role: { type: "string", description: "Роль агента" },
+          capabilities: { type: "array", items: { type: "string" }, description: "Capabilities" },
+          init_prompt: { type: "string", description: "Начальное сообщение/задача" },
+        },
+        required: ["target"],
+        additionalProperties: false,
+      },
+      execute: async (input) => {
+        const pane = resolveTarget(input.target)
+        const name = input?.name || pane.name
+        if (!name) throw new Error("у pane нет имени; укажи name")
+        const caps = Array.isArray(input?.capabilities)
+          ? input.capabilities
+          : input?.capabilities !== undefined
+            ? String(input.capabilities)
+                .split(",")
+                .map((x) => x.trim())
+                .filter(Boolean)
+            : undefined
+        setName(pane.id, name, input?.role ?? pane.role ?? "agent", caps)
+        if (input?.init_prompt) {
+          await sleep(800)
+          sendText(resolveTarget(pane.id), input.init_prompt)
+        }
+        return {
+          content: JSON.stringify(
+            {
+              initialized: true,
+              pane: pane.id,
+              name,
+              role: input?.role ?? pane.role ?? "agent",
+              capabilities: caps ?? capsList(pane),
+              init_prompt_sent: Boolean(input?.init_prompt),
             },
             null,
             2,
