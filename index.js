@@ -29,7 +29,7 @@ import {
   setName,
   notifyPane,
 } from "./src/tmux.js"
-import { createTask, getTask, updateTask, listTasks, waitTask, resolveTaskId } from "./src/tasks.js"
+import { createTask, getTask, updateTask, listTasks, waitTask, resolveTaskId, stateDir } from "./src/tasks.js"
 import { assertDelegateAllowed, policyLimits, canDelegate, normalizeName } from "./src/policy.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -45,6 +45,18 @@ let eventsStarted = false
 let recoveryDone = false
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function debugLog(message, config) {
+  if (!(config?.debug === true || process.env.TMUX_AGENTS_DEBUG === "1")) return
+  try {
+    fs.appendFileSync(
+      "/tmp/opencode/tmux-agents-debug.log",
+      `${new Date().toISOString()} ${message}\n`,
+    )
+  } catch {
+    // ignore
+  }
+}
 
 function rememberSession(info) {
   if (!info?.id) return null
@@ -98,6 +110,7 @@ async function markPaneState(sessionID, state, ctx, config) {
     }
   }
   const paneId = findSessionPane(sessionID)
+  debugLog(`indicate session=${sessionID} state=${state} pane=${paneId || "none"} info=${JSON.stringify(sessionInfo.get(sessionID) || null)}`, config)
   if (!paneId) return
   setIndication(paneId, state, config)
 }
@@ -125,12 +138,30 @@ function closeTrackedSession(sessionID) {
 
 async function handleEvent(event, ctx, config) {
   const type = event?.type || ""
-  const props = event?.properties || {}
+  // V2-события приносят payload в event.data; старый формат — в event.properties.
+  const props = event?.data || event?.properties || {}
+  debugLog(`event ${type} session=${props.sessionID || props.info?.id || ""}`, config)
 
   if (type === "session.created" || type === "session.updated") {
-    const info = rememberSession(props.info)
+    let info = props.info && props.info.id ? props.info : null
+    if (!info && props.sessionID) {
+      try {
+        info = await ctx.session?.get?.({ sessionID: props.sessionID })
+      } catch {
+        info = null
+      }
+    }
+    if (!info && props.sessionID) {
+      info = {
+        id: props.sessionID,
+        title: "",
+        directory: props.location?.directory || props.directory || "",
+        parentID: props.parentID,
+      }
+    }
+    info = info ? rememberSession(info) : null
     if (type === "session.created" && info?.parentID && config.auto_spawn) {
-      if (!pendingSpawns.has(info.id) && !trackedPanes.has(info.id)) {
+      if (!pendingSpawns.has(info.id) && !trackedPanes.has(info.id) && claimOnce(`spawn-${info.id}`)) {
         pendingSpawns.add(info.id)
         try {
           spawnPaneForSession(info.id, {
@@ -161,6 +192,17 @@ async function handleEvent(event, ctx, config) {
 
   const sessionID = props.sessionID || props.info?.id
   if (!sessionID) return
+
+  if (type === "session.execution.started") {
+    sessionBusyAt.set(sessionID, Date.now())
+    await markPaneState(sessionID, "working", ctx, config)
+    return
+  }
+
+  if (type === "session.execution.succeeded" || type === "session.execution.interrupted") {
+    await handleIdle(sessionID, ctx, config)
+    return
+  }
 
   if (type === "session.status") {
     const status = props.status?.type
@@ -367,6 +409,7 @@ function rosterData(all = false, config = null) {
 
 async function recoverPendingTasks(ctx, config) {
   if (config?.recover_pending === false) return
+  if (!claimOnce(`recovery-${process.pid}`)) return
   const pending = listTasks({ status: "pending", limit: 500 })
   for (const task of pending) {
     try {
@@ -953,40 +996,66 @@ async function populateSessions(ctx) {
   }
 }
 
+function claimOnce(key) {
+  try {
+    const dir = path.join(stateDir(), "claims")
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, String(key).replace(/[^a-zA-Z0-9._-]/g, "_"))
+    const fd = fs.openSync(file, "wx")
+    fs.closeSync(fd)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function startEvents(ctx, config) {
-  if (eventsStarted) return null
+  if (eventsStarted) {
+    debugLog("startEvents skipped (already started)", config)
+    return null
+  }
   eventsStarted = true
+  debugLog(`startEvents begin eventType=${typeof ctx?.event}`, config)
   const controller = new AbortController()
-  // Только типы, которые реально есть в OpenCodeEvent этого сервера
-  // (иначе ctx.event.subscribe ругается "ignoring unknown event types").
+  // Реальные типы V2-событий потока (session.execution.*, permission.*, form.*).
   const types = [
     "session.created",
     "session.deleted",
     "session.idle",
     "session.status",
+    "session.execution.started",
+    "session.execution.succeeded",
+    "session.execution.failed",
+    "session.execution.interrupted",
     "permission.asked",
     "permission.replied",
-    "session.execution.failed",
     "form.created",
     "form.replied",
     "form.cancelled",
   ]
   ;(async () => {
     try {
+      debugLog("subscribing to events...", config)
       for await (const event of ctx.event.subscribe({ types, signal: controller.signal })) {
         try {
           await handleEvent(event, ctx, config)
         } catch (error) {
+          debugLog(`event handler error: ${error?.message || error}`, config)
           console.error(`[tmux-agents] event ${event?.type} failed: ${error?.message || error}`)
         }
       }
+      debugLog("event stream ended", config)
     } catch (error) {
+      debugLog(`event subscription failed: ${error?.message || error}`, config)
       if (!controller.signal.aborted) {
         console.error(`[tmux-agents] event subscription failed: ${error?.message || error}`)
       }
     }
   })()
-  return () => controller.abort()
+  return () => {
+    controller.abort()
+    eventsStarted = false
+  }
 }
 
 export default {
@@ -1003,8 +1072,8 @@ export default {
         void recoverPendingTasks(ctx, config)
       }
       return () => {
-        if (stopEvents) stopEvents()
-        eventsStarted = false
+        if (!stopEvents) return
+        stopEvents()
         recoveryDone = false
       }
     }
