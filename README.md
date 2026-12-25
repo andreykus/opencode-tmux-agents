@@ -19,6 +19,7 @@
 - `tmux_agents_ask` — отправить поручение и дождаться ответа (ждёт `session.idle` целевой сессии, fallback — стабилизация экрана), вернуть экран с ответом
 - `tmux_agents_delegate` / `tmux_agents_reply` / `tmux_agents_tasks` / `tmux_agents_fanout` / `tmux_agents_cancel` — структурированные задачи (см. ниже)
 - `tmux_agents_roster` / `tmux_agents_policy` — реестр агентов и политика делегирования
+- `tmux_agents_discover` — принудительный поиск/авто-регистрация новых OpenCode-pane (автоматически работает и само: watchdog каждые `discover_interval_ms`, новые безымянные pane получают имя `Агент-N` и роль `agent`)
 
 Имена хранятся в tmux pane option `@tmux_agents_name`; `target` в `send/read/ask/close` понимает имя без учёта регистра и ё/е. Если в окне один pane, окно tmux тоже переименовывается. Показать имена в рамке:
 

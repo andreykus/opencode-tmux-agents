@@ -774,6 +774,23 @@ function registerTools(ctx, config) {
     })
 
     editor.add({
+      name: "tmux_agents_discover",
+      description:
+        "Принудительно просканировать tmux и авто-зарегистрировать новые/безымянные OpenCode-pane (имя Агент-N, роль agent). Также выполняется автоматически при старте плагина и периодически (auto_register).",
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: async () => {
+        const added = discoverAndRegister(config)
+        return {
+          content: JSON.stringify({ added, agents: rosterData(false, config).agents }, null, 2),
+        }
+      },
+    })
+
+    editor.add({
       name: "tmux_agents_roster",
       description:
         "Реестр агентов (JSON): pane, имя, роль, capabilities, состояние, title, каталог, сессия + политика делегирования и сводка задач. Используй для выбора исполнителя/проверки, кому можно делегировать.",
@@ -1009,6 +1026,59 @@ function claimOnce(key) {
   }
 }
 
+const DISCOVERY_KEY = "__opencodeTmuxAgentsDiscovery"
+
+/**
+ * Находит OpenCode-pane без имени и авто-регистрирует их (Агент-1, Агент-2, ...).
+ * Возвращает список добавленных.
+ */
+function discoverAndRegister(config) {
+  if (config?.auto_register === false) return []
+  const panes = listPanes().filter(isAgentPane)
+  const used = new Set(panes.map((p) => normalizeName(p.name)).filter(Boolean))
+  const prefix = String(config?.auto_name_prefix || "Агент")
+  const added = []
+  for (const pane of panes) {
+    if (pane.name) continue
+    let n = 1
+    let name = `${prefix}-${n}`
+    while (used.has(normalizeName(name))) {
+      n += 1
+      name = `${prefix}-${n}`
+    }
+    try {
+      setName(pane.id, name, pane.role || "agent")
+      used.add(normalizeName(name))
+      added.push({ pane: pane.id, name })
+      debugLog(`auto-register pane=${pane.id} name=${name}`, config)
+    } catch (error) {
+      console.error(`[tmux-agents] auto-register ${pane.id} failed: ${error?.message || error}`)
+    }
+  }
+  return added
+}
+
+function startDiscovery(config) {
+  if (config?.auto_register === false) return null
+  if (globalThis[DISCOVERY_KEY]?.timer) return null
+  const interval = Math.max(Number(config?.discover_interval_ms) || 3000, 1000)
+  const run = () => {
+    try {
+      discoverAndRegister(config)
+    } catch (error) {
+      console.error(`[tmux-agents] discovery failed: ${error?.message || error}`)
+    }
+  }
+  run()
+  const timer = setInterval(run, interval)
+  if (timer.unref) timer.unref()
+  globalThis[DISCOVERY_KEY] = { timer }
+  return () => {
+    clearInterval(timer)
+    if (globalThis[DISCOVERY_KEY]?.timer === timer) delete globalThis[DISCOVERY_KEY]
+  }
+}
+
 function startEvents(ctx, config) {
   if (eventsStarted) {
     debugLog("startEvents skipped (already started)", config)
@@ -1067,14 +1137,18 @@ export default {
     if (process.env.TMUX || config.indicate || config.auto_spawn) {
       await populateSessions(ctx)
       const stopEvents = startEvents(ctx, config)
+      const stopDiscovery = startDiscovery(config)
       if (!recoveryDone) {
         recoveryDone = true
         void recoverPendingTasks(ctx, config)
       }
+      if (!stopEvents && !stopDiscovery) return
       return () => {
-        if (!stopEvents) return
-        stopEvents()
-        recoveryDone = false
+        if (stopEvents) {
+          stopEvents()
+          recoveryDone = false
+        }
+        if (stopDiscovery) stopDiscovery()
       }
     }
   },

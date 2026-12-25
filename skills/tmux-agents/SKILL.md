@@ -15,6 +15,7 @@ description: Общение и координация OpenCode-агентов ч
 
 **Идентичность и реестр**
 - `tmux_agents_name` — имя, `role` и `capabilities` агента (`{ name, role, capabilities, target? }`; без target — текущая сессия).
+- `tmux_agents_discover` — принудительно просканировать pane и авто-зарегистрировать безымянные (`Агент-N`, роль `agent`); автоматически выполняется при старте и периодически (`auto_register`, `discover_interval_ms`, `auto_name_prefix`).
 - `tmux_agents_roster` — JSON-реестр: pane, имя, роль, capabilities, состояние, каталог, сессия + политика + сводка задач.
 - `tmux_agents_policy` — текущая политика делегирования и можно ли делегировать указанному `target`.
 
