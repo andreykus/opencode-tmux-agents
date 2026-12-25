@@ -68,6 +68,16 @@ set -g pane-border-status top
 set -g pane-border-format '#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pane_title}'
 ```
 
+Окно в status bar: агрегированное состояние пишется в window option `@tmux_agents_state`
+(приоритет: `permission > question > error > done > working`), окно красится через
+`window-status-style`, а при переходе в окно подсветка сбрасывается хуком:
+
+```tmux
+set -g window-status-format '#{?@tmux_agents_state,#[fg=colour179,bold]#{@tmux_agents_state} #[default],}#[fg=#4C566A] #I:#W '
+set -g window-status-current-format '#{?@tmux_agents_state,#[fg=colour179,bold]#{@tmux_agents_state} #[default],}#[fg=#88C0D0,bold] #I:#W '
+set-hook -g after-select-window 'set-window-option window-status-style default'
+```
+
 ## Установка
 
 Локальный путь (как сейчас в конфиге):

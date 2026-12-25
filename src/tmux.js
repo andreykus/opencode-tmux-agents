@@ -220,8 +220,35 @@ export function setIndication(paneId, state, config) {
   try {
     tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_state", String(state)])
     tmux(["select-pane", "-t", paneId, "-P", style])
+    const windowId = tmux(["display-message", "-p", "-t", paneId, "#{window_id}"]).trim()
+    if (windowId) refreshWindowState(windowId, config)
   } catch (error) {
     console.error(`[tmux-agents] indication failed for ${paneId}: ${error?.message || error}`)
+  }
+}
+
+const STATE_PRIORITY = ["permission", "question", "error", "done", "working"]
+
+/**
+ * Агрегирует состояние всех pane в окне и красит окно в status bar tmux
+ * (window-status-style) + пишет @tmux_agents_state на окно.
+ */
+export function refreshWindowState(windowId, config) {
+  if (!windowId) return
+  try {
+    const panes = listPanes().filter((p) => p.windowId === windowId)
+    const states = panes.map((p) => p.state).filter(Boolean)
+    const aggregate = STATE_PRIORITY.find((s) => states.includes(s)) || ""
+    if (aggregate) {
+      const style = config?.indication?.[aggregate]?.style || "default"
+      tmux(["set-option", "-w", "-t", windowId, "@tmux_agents_state", aggregate])
+      tmux(["set-window-option", "-t", windowId, "window-status-style", style])
+    } else {
+      tmux(["set-option", "-w", "-u", "-t", windowId, "@tmux_agents_state"])
+      tmux(["set-window-option", "-t", windowId, "window-status-style", "default"])
+    }
+  } catch (error) {
+    console.error(`[tmux-agents] window indication failed for ${windowId}: ${error?.message || error}`)
   }
 }
 
