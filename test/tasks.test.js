@@ -43,6 +43,7 @@ test("resolveTaskId понимает полный id и уникальный п�
 test("listTasks фильтрует по статусу и сортирует по времени", async () => {
   await withTempState(async () => {
     const t1 = createTask({ from: "a", to: "b", text: "one" })
+    await new Promise((resolve) => setTimeout(resolve, 2))
     const t2 = createTask({ from: "a", to: "b", text: "two" })
     updateTask(t2.id, { status: "done", result: "ok" })
     const all = listTasks()

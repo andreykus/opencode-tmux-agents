@@ -106,7 +106,11 @@ export function listTasks({ status, limit = 50 } = {}, env = process.env) {
       // skip broken
     }
   }
-  tasks.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+  tasks.sort(
+    (a, b) =>
+      (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0) ||
+      String(b.id).localeCompare(String(a.id)),
+  )
   return tasks.slice(0, Math.min(Math.max(Number(limit) || 50, 1), 500))
 }
 
