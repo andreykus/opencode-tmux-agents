@@ -1,0 +1,30 @@
+{
+  "name": "opencode-tmux-agents",
+  "version": "0.1.0",
+  "description": "Tmux agent bus + subagent viewer panes + state indication for OpenCode V2",
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "tmux",
+    "agents",
+    "indicator"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  }
+}

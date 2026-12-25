@@ -1,0 +1,9 @@
+{
+  "auto_spawn": true,
+  "auto_close": true,
+  "layout": "main-vertical",
+  "main_pane_size": 60,
+  "split": "-h",
+  "spawn_command": "opencode --session {sessionID}",
+  "indicate": true
+}

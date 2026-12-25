@@ -1,0 +1,203 @@
+/**
+ * Низкоуровневые операции с tmux: список pane, чтение/отправка сообщений,
+ * спавн/закрытие viewer-pane, индикация состояния.
+ */
+
+import { execFileSync } from "node:child_process"
+
+const TMUX = process.env.TMUX_BIN || "tmux"
+const BUS_BUFFER = "opencode-agent-bus"
+
+export const PANE_FORMAT = [
+  "#{pane_id}",
+  "#{session_name}",
+  "#{window_index}.#{pane_index}",
+  "#{window_id}",
+  "#{pane_current_command}",
+  "#{pane_title}",
+  "#{pane_current_path}",
+  "#{@tmux_agents_session}",
+  "#{@tmux_agents_state}",
+].join("\t")
+
+const PANE_FIELDS = [
+  "id",
+  "session",
+  "window",
+  "windowId",
+  "command",
+  "title",
+  "path",
+  "agentSession",
+  "state",
+]
+
+export function tmux(args, input) {
+  try {
+    return execFileSync(TMUX, args, {
+      encoding: "utf8",
+      input,
+      timeout: 10_000,
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+  } catch (error) {
+    const stderr = error?.stderr ? String(error.stderr).trim() : ""
+    const stdout = error?.stdout ? String(error.stdout).trim() : ""
+    throw new Error(stderr || stdout || error?.message || "tmux failed")
+  }
+}
+
+export function parsePanes(output) {
+  return String(output || "")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const parts = line.split("\t")
+      const pane = {}
+      PANE_FIELDS.forEach((field, index) => {
+        pane[field] = parts[index] ?? ""
+      })
+      return pane
+    })
+}
+
+export function listPanes() {
+  const out = tmux(["list-panes", "-a", "-F", PANE_FORMAT])
+  return parsePanes(out)
+}
+
+export function isAgentPane(pane) {
+  return (
+    String(pane?.command || "").includes("opencode") ||
+    String(pane?.title || "").toUpperCase().startsWith("OC")
+  )
+}
+
+export function resolveTarget(target, panes = listPanes()) {
+  const raw = String(target ?? "").trim()
+  if (!raw) throw new Error("target обязателен: id pane (%6) или подстрока title/path")
+  if (raw.startsWith("%")) {
+    const exact = panes.find((p) => p.id === raw)
+    if (!exact) throw new Error(`pane ${raw} не найден`)
+    return exact
+  }
+  const needle = raw.toLowerCase()
+  const matches = panes.filter(
+    (p) =>
+      p.id.toLowerCase() === needle ||
+      String(p.title || "").toLowerCase().includes(needle) ||
+      String(p.path || "").toLowerCase().includes(needle) ||
+      String(p.agentSession || "").toLowerCase() === needle,
+  )
+  if (!matches.length) throw new Error(`нет pane подходящего под "${raw}"`)
+  if (matches.length > 1) {
+    throw new Error(
+      `неоднозначный target "${raw}": ` +
+        matches.map((p) => `${p.id} (${p.title || p.path})`).join(", "),
+    )
+  }
+  return matches[0]
+}
+
+export function formatPane(pane) {
+  const state = pane.state ? ` [${pane.state}]` : ""
+  return `${pane.id} | ${pane.command} | ${pane.title || ""}${state} | ${pane.path || ""}`
+}
+
+export function sendText(pane, text) {
+  if (!pane?.id) throw new Error("pane обязателен")
+  if (!String(text ?? "").trim()) throw new Error("text пустой")
+  const value = String(text)
+  // Многострочный текст — через bracketed paste, чтобы \n не отправлял раньше времени.
+  if (value.includes("\n")) {
+    tmux(["load-buffer", "-b", BUS_BUFFER, "-"], value)
+    tmux(["paste-buffer", "-b", BUS_BUFFER, "-t", pane.id])
+    tmux(["delete-buffer", "-b", BUS_BUFFER])
+  } else {
+    tmux(["send-keys", "-t", pane.id, "-l", value])
+  }
+  tmux(["send-keys", "-t", pane.id, "Enter"])
+}
+
+export function readPane(pane, lines = 80) {
+  let count = Number(lines)
+  if (!Number.isFinite(count) || count < 1) count = 80
+  count = Math.min(Math.floor(count), 2000)
+  return tmux(["capture-pane", "-p", "-t", pane.id, "-S", `-${count}`])
+}
+
+export function closePane(paneId) {
+  try {
+    tmux(["kill-pane", "-t", paneId])
+    return true
+  } catch {
+    return false
+  }
+}
+
+function applyLayout(paneId, config) {
+  const layout = config?.layout
+  if (!layout || layout === "none") return
+  const windowId = tmux(["display-message", "-p", "-t", paneId, "#{window_id}"]).trim()
+  if (!windowId) return
+  try {
+    const mainSize = Number(config.main_pane_size)
+    if ((layout === "main-vertical" || layout === "main-horizontal") && Number.isFinite(mainSize)) {
+      const option = layout === "main-vertical" ? "main-pane-width" : "main-pane-height"
+      tmux(["set-window-option", "-t", windowId, option, `${mainSize}%`])
+    }
+    tmux(["select-layout", "-t", windowId, layout])
+  } catch (error) {
+    console.error(`[tmux-agents] layout ${layout} failed: ${error?.message || error}`)
+  }
+}
+
+/**
+ * Открывает tmux-pane с TUI, смотрящим в сессию OpenCode (live-стрим).
+ * Возвращает { paneId, existing }.
+ */
+export function spawnViewPane({ sessionID, title, config, targetPane }) {
+  const id = String(sessionID || "").trim()
+  if (!id) throw new Error("sessionID обязателен")
+
+  let panes = []
+  try {
+    panes = listPanes()
+  } catch {
+    panes = []
+  }
+  const existing = panes.find((p) => p.agentSession === id)
+  if (existing) return { paneId: existing.id, existing: true }
+
+  const command = String(config?.spawn_command || "opencode --session {sessionID}").replaceAll(
+    "{sessionID}",
+    id,
+  )
+  const args = ["split-window", "-d", "-P", "-F", "#{pane_id}"]
+  if (config?.split) args.push(String(config.split))
+  const target = targetPane || process.env.TMUX_PANE
+  if (target) args.push("-t", target)
+  args.push(command)
+
+  const paneId = tmux(args).trim()
+  if (!paneId) throw new Error("tmux split-window не вернул pane_id")
+
+  tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_session", id])
+  if (title) tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_title", String(title)])
+  tmux(["select-pane", "-t", paneId, "-T", String(title || `agent:${id.slice(0, 12)}`).slice(0, 40)])
+
+  applyLayout(paneId, config)
+  return { paneId, existing: false }
+}
+
+export function setIndication(paneId, state, config) {
+  if (!paneId || !state) return
+  const indicator = config?.indication?.[state]
+  const style = indicator?.style || "default"
+  try {
+    tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_state", String(state)])
+    tmux(["select-pane", "-t", paneId, "-P", style])
+  } catch (error) {
+    console.error(`[tmux-agents] indication failed for ${paneId}: ${error?.message || error}`)
+  }
+}

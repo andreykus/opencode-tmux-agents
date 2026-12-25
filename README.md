@@ -1,0 +1,116 @@
+# opencode-tmux-agents
+
+Проект из двух локальных плагинов для OpenCode V2:
+
+- **корень репозитория** — `tmux-agents` (server-плагин): общение агентов через tmux, авто-панели субагентов и индикация состояния;
+- **`token-speed/`** — TUI-плагин скорости токенов: спарклайн/панель `/tps` (в этом проекте `showFooter: false`, футер отключён).
+
+## Плагин tmux-agents
+
+Плагин для OpenCode V2: общение агентов через tmux, авто-панели для субагентов (в духе [opentmux](https://github.com/AnganSamadder/opentmux)) и индикация состояния в tmux (в духе [opencode-tmux-signal](https://github.com/Adamkadaban/opencode-tmux-signal)).
+
+## Возможности
+
+### 1. Общение агент ↔ агент через tmux
+- `tmux_agents_list` — найти OpenCode-pane (`%id | команда | title [state] | каталог`)
+- `tmux_agents_send` — отправить сообщение/задачу (`target` = `%6` или подстрока title/path, `text`; многострочное через `paste-buffer`)
+- `tmux_agents_read` — прочитать экран pane (`capture-pane` + scrollback)
+
+### 2. Авто-панели субагентов (opentmux-стиль)
+- на `session.created` с `parentID` открывается tmux-pane с `opencode --session <child-id>` (live-вывод)
+- на `session.idle` / `session.deleted` pane закрывается (`auto_close`)
+- раскладка настраивается (`layout`: `main-vertical`, `main-horizontal`, `tiled`, `even-horizontal`, `even-vertical`, `none`)
+- `tmux_agents_spawn` — вручную открыть viewer-pane для любой сессии (по умолчанию текущей)
+- `tmux_agents_close` — закрыть pane/viewer
+
+### 3. Индикация состояния в tmux
+Плагин слушает события OpenCode и пишет состояние в pane option `@tmux_agents_state`, а также подсвечивает pane через `select-pane -P`:
+
+| состояние | событие | цвет по умолчанию |
+|---|---|---|
+| `working` | `session.status` busy / `permission.replied` / `question.replied` | default |
+| `permission` | `permission.asked` / `permission.v2.asked` | жёлтый (`colour179`) |
+| `question` | `question.asked` / `question.v2.asked` | фиолетовый (`colour97`) |
+| `done` | `session.idle` | мягко-красный (`colour131`) |
+| `error` | `session.error` | красный (`colour160`) |
+
+Пример для tmux (`~/.tmux.conf`), чтобы видеть состояние в рамке:
+
+```tmux
+set -g pane-border-status top
+set -g pane-border-format '#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pane_title}'
+```
+
+## Установка
+
+Локальный путь (как сейчас в конфиге):
+
+```jsonc
+{
+  "plugins": [
+    "/home/akustov/IdeaProjects/opencode-tmux-agents"
+  ]
+}
+```
+
+Опционально в `~/.config/opencode/opencode.json`:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "/home/akustov/IdeaProjects/opencode-tmux-agents",
+      "options": {
+        "auto_spawn": true,
+        "auto_close": true,
+        "layout": "main-vertical",
+        "indicate": true
+      }
+    }
+  ]
+}
+```
+
+Или как npm-пакет (после публикации): `opencode plugin add opencode-tmux-agents`.
+
+## Конфиг
+
+Файл `~/.config/opencode/tmux-agents.json` (пример — `tmux-agents.example.json`):
+
+```json
+{
+  "auto_spawn": true,
+  "auto_close": true,
+  "layout": "main-vertical",
+  "main_pane_size": 60,
+  "split": "-h",
+  "spawn_command": "opencode --session {sessionID}",
+  "indicate": true,
+  "indication": {
+    "working": { "style": "default", "label": "working" },
+    "permission": { "style": "fg=colour179,bold", "label": "permission" },
+    "question": { "style": "fg=colour97,bold", "label": "question" },
+    "done": { "style": "fg=colour131,bold", "label": "done" },
+    "error": { "style": "fg=colour160,bold", "label": "error" }
+  }
+}
+```
+
+Опции из `opencode.json` (`options`) имеют приоритет над файлом.
+
+## Скилл
+
+Плагин регистрирует скилл `tmux-agents` (`skills/tmux-agents/SKILL.md`) — агент знает, как пользоваться инструментами.
+
+## Ограничения
+
+- Нужен tmux и `opencode` в `PATH`; viewer-панели работают только внутри tmux-сессии.
+- Авто-панели создаются для дочерних сессий (`parentID`), а не для top-level TUI.
+- Индикация `done` сбрасывается на следующем `busy`/`working`; «отметка о прочтении по фокусу» пока не реализована (опционально — tmux hooks).
+- `opencode --session <id>` открывает TUI на существующей сессии через общий сервис OpenCode V2.
+
+## Тесты
+
+```bash
+npm test
+```
