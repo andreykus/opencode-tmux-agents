@@ -236,7 +236,9 @@ const STATE_PRIORITY = ["permission", "question", "error", "done", "working"]
 export function refreshWindowState(windowId, config) {
   if (!windowId) return
   try {
-    const panes = listPanes().filter((p) => p.windowId === windowId)
+    // Только opencode-панели: у bash-pane нет своего @tmux_agents_state,
+    // и tmux может отдавать window-fallback (иначе агрегат «залипает»).
+    const panes = listPanes().filter((p) => p.windowId === windowId && isAgentPane(p))
     const states = panes.map((p) => p.state).filter(Boolean)
     const aggregate = STATE_PRIORITY.find((s) => states.includes(s)) || ""
     if (aggregate) {
