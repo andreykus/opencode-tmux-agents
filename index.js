@@ -26,6 +26,7 @@ import {
   spawnViewPane,
   closePane,
   setIndication,
+  setName,
 } from "./src/tmux.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -34,7 +35,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const sessionInfo = new Map() // sessionID -> { id, title, directory, parentID }
 const trackedPanes = new Map() // sessionID -> { paneId, autoClose }
 const pendingSpawns = new Set()
+const sessionIdleAt = new Map() // sessionID -> timestamp последнего idle
+const sessionBusyAt = new Map() // sessionID -> timestamp последнего busy
 let eventsStarted = false
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function rememberSession(info) {
   if (!info?.id) return null
@@ -143,6 +148,8 @@ async function handleEvent(event, ctx, config) {
     if (id) {
       closeTrackedSession(id)
       sessionInfo.delete(id)
+      sessionIdleAt.delete(id)
+      sessionBusyAt.delete(id)
     }
     return
   }
@@ -152,8 +159,10 @@ async function handleEvent(event, ctx, config) {
 
   if (type === "session.status") {
     const status = props.status?.type
-    if (status === "busy") await markPaneState(sessionID, "working", ctx, config)
-    else if (status === "idle") await handleIdle(sessionID, ctx, config)
+    if (status === "busy") {
+      sessionBusyAt.set(sessionID, Date.now())
+      await markPaneState(sessionID, "working", ctx, config)
+    } else if (status === "idle") await handleIdle(sessionID, ctx, config)
     return
   }
 
@@ -188,6 +197,7 @@ async function handleEvent(event, ctx, config) {
 }
 
 async function handleIdle(sessionID, ctx, config) {
+  sessionIdleAt.set(sessionID, Date.now())
   const tracked = trackedPanes.get(sessionID)
   if (tracked?.autoClose) {
     closeTrackedSession(sessionID)
@@ -201,7 +211,7 @@ async function handleIdle(sessionID, ctx, config) {
       // ignore
     }
   }
-  markPaneState(sessionID, "done", ctx, config)
+  await markPaneState(sessionID, "done", ctx, config)
 }
 
 function loadSkillContent() {
@@ -223,8 +233,66 @@ function loadSkillContent() {
   }
 }
 
-async function registerSkill(ctx) {
-  if (!ctx?.skill || typeof ctx.skill.transform !== "function") return
+function paneToSessionID(pane) {
+  if (!pane) return null
+  for (const info of sessionInfo.values()) {
+    if (pane.agentSession && pane.agentSession === info.id) return info.id
+    if (info.title && pane.title === `OC | ${info.title}`) {
+      if (!info.directory || pane.path === info.directory) return info.id
+    }
+  }
+  if (pane.path) {
+    const byPath = [...sessionInfo.values()].filter((info) => info.directory === pane.path)
+    if (byPath.length === 1) return byPath[0].id
+  }
+  return null
+}
+
+function normalizeName(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replaceAll("ё", "е")
+}
+
+async function waitForSessionReply(sessionID, startedAt, timeoutMs) {
+  while (Date.now() - startedAt < timeoutMs) {
+    await sleep(500)
+    const idle = sessionIdleAt.get(sessionID)
+    if (idle && idle >= startedAt) {
+      await sleep(600)
+      const busy = sessionBusyAt.get(sessionID)
+      if (!busy || busy <= idle) return true
+    }
+  }
+  return false
+}
+
+async function waitForScreenStable(pane, baseline, timeoutMs) {
+  const startedAt = Date.now()
+  let last = baseline
+  let changed = false
+  let stableSince = 0
+  while (Date.now() - startedAt < timeoutMs) {
+    await sleep(1000)
+    let current = ""
+    try {
+      current = readPane(pane, 200)
+    } catch {
+      break
+    }
+    if (current !== baseline) changed = true
+    if (current !== last) {
+      last = current
+      stableSince = Date.now()
+    } else if (changed && stableSince && Date.now() - stableSince >= 3000) {
+      return true
+    }
+  }
+  return false
+}
+
+async function registerSkill(ctx) {  if (!ctx?.skill || typeof ctx.skill.transform !== "function") return
   const skill = loadSkillContent()
   if (!skill) return
   try {
@@ -317,7 +385,84 @@ function registerTools(ctx, config) {
       execute: async (input) => {
         const pane = resolveTarget(input?.target)
         const out = readPane(pane, input?.lines)
-        return { content: `pane ${pane.id} (${pane.title || pane.path || ""})\n---\n${out}` }
+        return { content: `pane ${pane.id}${pane.name ? ` [${pane.name}]` : ""} (${pane.title || pane.path || ""})\n---\n${out}` }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_name",
+      description:
+        "Задать/изменить человекочитаемое имя (никнейм) агента/pane: например «огонёк», «зеленушка». После этого по имени работают tmux_agents_send/read/ask/close. Без target — текущая сессия.",
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Имя агента, например Огонёк" },
+          target: { type: "string", description: "id pane / имя / подстрока title/path; по умолчанию — текущая сессия" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      execute: async (input, toolCtx) => {
+        const name = String(input?.name || "").trim()
+        if (!name) throw new Error("name обязателен")
+        let pane
+        if (input?.target) {
+          pane = resolveTarget(input.target)
+        } else {
+          const sid = toolCtx?.sessionID
+          const pid = sid ? findSessionPane(sid) : null
+          if (!pid) throw new Error("не нашёл pane текущей сессии; укажи target")
+          pane = resolveTarget(pid)
+        }
+        const saved = setName(pane.id, name)
+        return {
+          content: JSON.stringify({ named: true, pane: pane.id, name: saved }, null, 2),
+        }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_ask",
+      description:
+        "Отправить поручение/вопрос агенту в tmux-pane и дождаться ответа (ждёт session.idle сессии, fallback — стабилизация экрана) и вернуть экран с ответом. Удобно для связки координатор → исполнитель по имени (например, «огонёк» → «зеленушка»).",
+      input: {
+        type: "object",
+        properties: {
+          target: { type: "string", description: "Имя агента, id pane (%6) или подстрока title/path" },
+          text: { type: "string", description: "Поручение/вопрос агенту" },
+          timeout_ms: { type: "number", description: "Сколько ждать ответа, мс (по умолчанию 120000)" },
+        },
+        required: ["target", "text"],
+        additionalProperties: false,
+      },
+      execute: async (input) => {
+        const pane = resolveTarget(input?.target)
+        await populateSessions(ctx)
+        const sid = paneToSessionID(pane)
+        const timeout = Math.min(Math.max(Number(input?.timeout_ms) || 120000, 1000), 600000)
+        const baseline = readPane(pane, 200)
+        const started = Date.now()
+        sendText(pane, input?.text)
+        let replied = false
+        if (sid) replied = await waitForSessionReply(sid, started, timeout)
+        if (!replied && !sid) replied = await waitForScreenStable(pane, baseline, timeout)
+        const out = readPane(pane, 200)
+        return {
+          content:
+            JSON.stringify(
+              {
+                target: pane.name || pane.id,
+                pane: pane.id,
+                sessionID: sid || null,
+                replied,
+                timeout_ms: timeout,
+              },
+              null,
+              2,
+            ) +
+            "\n---\n" +
+            out,
+        }
       },
     })
 

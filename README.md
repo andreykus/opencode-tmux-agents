@@ -12,9 +12,29 @@
 ## Возможности
 
 ### 1. Общение агент ↔ агент через tmux
-- `tmux_agents_list` — найти OpenCode-pane (`%id | команда | title [state] | каталог`)
-- `tmux_agents_send` — отправить сообщение/задачу (`target` = `%6` или подстрока title/path, `text`; многострочное через `paste-buffer`)
+- `tmux_agents_list` — найти OpenCode-pane (`[имя] %id | команда | title [state] | каталог`)
+- `tmux_agents_name` — дать pane/агенту имя (никнейм: «Огонёк», «Зеленушка»); без `target` — текущей сессии
+- `tmux_agents_send` — отправить сообщение/задачу (`target` = имя, `%6` или подстрока title/path, `text`; многострочное через `paste-buffer`)
 - `tmux_agents_read` — прочитать экран pane (`capture-pane` + scrollback)
+- `tmux_agents_ask` — отправить поручение и дождаться ответа (ждёт `session.idle` целевой сессии, fallback — стабилизация экрана), вернуть экран с ответом
+
+Имена хранятся в tmux pane option `@tmux_agents_name`; `target` в `send/read/ask/close` понимает имя без учёта регистра и ё/е. Если в окне один pane, окно tmux тоже переименовывается. Показать имена в рамке:
+
+```tmux
+set -g pane-border-status top
+set -g pane-border-format '#{?@tmux_agents_name,#{@tmux_agents_name} · ,}#{pane_title}'
+```
+
+### Сценарий «координатор → исполнитель»
+
+```
+tmux_agents_name({ name: "Огонёк" })                          # эта сессия — координатор
+tmux_agents_name({ target: "%6", name: "Зеленушка" })         # исполнитель
+tmux_agents_ask({ target: "зеленушка", text: "<поручение>" }) # ждёт ответ и возвращает экран
+tmux_agents_read({ target: "зеленушка" })                     # если нужен только статус
+```
+
+Дальше «Огонёк» в цикле: даёт поручение → получает результат из `ask` → обновляет свой процесс/план → даёт следующее поручение. Состояние исполнителя видно в `tmux_agents_list` (`[working]` / `[permission]` / `[done]` / ...).
 
 ### 2. Авто-панели субагентов (opentmux-стиль)
 - на `session.created` с `parentID` открывается tmux-pane с `opencode --session <child-id>` (live-вывод)

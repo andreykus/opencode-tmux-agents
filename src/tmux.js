@@ -18,6 +18,7 @@ export const PANE_FORMAT = [
   "#{pane_current_path}",
   "#{@tmux_agents_session}",
   "#{@tmux_agents_state}",
+  "#{@tmux_agents_name}",
 ].join("\t")
 
 const PANE_FIELDS = [
@@ -30,6 +31,7 @@ const PANE_FIELDS = [
   "path",
   "agentSession",
   "state",
+  "name",
 ]
 
 export function tmux(args, input) {
@@ -73,21 +75,36 @@ export function isAgentPane(pane) {
   )
 }
 
+function normalizeName(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replaceAll("ё", "е")
+}
+
 export function resolveTarget(target, panes = listPanes()) {
   const raw = String(target ?? "").trim()
-  if (!raw) throw new Error("target обязателен: id pane (%6) или подстрока title/path")
+  if (!raw) throw new Error("target обязателен: имя, id pane (%6) или подстрока title/path")
   if (raw.startsWith("%")) {
     const exact = panes.find((p) => p.id === raw)
     if (!exact) throw new Error(`pane ${raw} не найден`)
     return exact
   }
-  const needle = raw.toLowerCase()
+  const needle = normalizeName(raw)
+  const byName = panes.filter((p) => normalizeName(p.name) === needle)
+  if (byName.length === 1) return byName[0]
+  if (byName.length > 1) {
+    throw new Error(
+      `несколько pane с именем "${raw}": ` +
+        byName.map((p) => `${p.id} (${p.title || p.path})`).join(", "),
+    )
+  }
   const matches = panes.filter(
     (p) =>
-      p.id.toLowerCase() === needle ||
-      String(p.title || "").toLowerCase().includes(needle) ||
-      String(p.path || "").toLowerCase().includes(needle) ||
-      String(p.agentSession || "").toLowerCase() === needle,
+      normalizeName(p.id) === needle ||
+      normalizeName(p.title).includes(needle) ||
+      normalizeName(p.path).includes(needle) ||
+      normalizeName(p.agentSession) === needle,
   )
   if (!matches.length) throw new Error(`нет pane подходящего под "${raw}"`)
   if (matches.length > 1) {
@@ -100,8 +117,9 @@ export function resolveTarget(target, panes = listPanes()) {
 }
 
 export function formatPane(pane) {
+  const nick = pane.name ? `[${pane.name}] ` : ""
   const state = pane.state ? ` [${pane.state}]` : ""
-  return `${pane.id} | ${pane.command} | ${pane.title || ""}${state} | ${pane.path || ""}`
+  return `${nick}${pane.id} | ${pane.command} | ${pane.title || ""}${state} | ${pane.path || ""}`
 }
 
 export function sendText(pane, text) {
@@ -200,4 +218,24 @@ export function setIndication(paneId, state, config) {
   } catch (error) {
     console.error(`[tmux-agents] indication failed for ${paneId}: ${error?.message || error}`)
   }
+}
+
+/**
+ * Задать человекочитаемое имя агента (никнейм) на pane.
+ * Хранится в pane option @tmux_agents_name; если в окне один pane — переименовывает и окно.
+ */
+export function setName(paneId, name) {
+  const value = String(name ?? "").trim()
+  if (!value) throw new Error("name пустой")
+  tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_name", value])
+  try {
+    const windowId = tmux(["display-message", "-p", "-t", paneId, "#{window_id}"]).trim()
+    const sameWindow = listPanes().filter((p) => p.windowId === windowId)
+    if (windowId && sameWindow.length === 1) {
+      tmux(["rename-window", "-t", windowId, value])
+    }
+  } catch {
+    // переименование окна — необязательное
+  }
+  return value
 }
