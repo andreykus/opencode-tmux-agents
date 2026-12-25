@@ -20,6 +20,7 @@ export const PANE_FORMAT = [
   "#{@tmux_agents_state}",
   "#{@tmux_agents_name}",
   "#{@tmux_agents_role}",
+  "#{@tmux_agents_caps}",
 ].join("\t")
 
 const PANE_FIELDS = [
@@ -34,6 +35,7 @@ const PANE_FIELDS = [
   "state",
   "name",
   "role",
+  "caps",
 ]
 
 export function tmux(args, input) {
@@ -119,7 +121,8 @@ export function resolveTarget(target, panes = listPanes()) {
 }
 
 export function formatPane(pane) {
-  const nick = pane.name ? `[${pane.name}${pane.role ? `/${pane.role}` : ""}] ` : ""
+  const caps = pane.caps ? `:${pane.caps}` : ""
+  const nick = pane.name ? `[${pane.name}${pane.role ? `/${pane.role}` : ""}${caps}] ` : ""
   const state = pane.state ? ` [${pane.state}]` : ""
   return `${nick}${pane.id} | ${pane.command} | ${pane.title || ""}${state} | ${pane.path || ""}`
 }
@@ -226,12 +229,21 @@ export function setIndication(paneId, state, config) {
  * Задать человекочитаемое имя агента (никнейм) на pane.
  * Хранится в pane option @tmux_agents_name; если в окне один pane — переименовывает и окно.
  */
-export function setName(paneId, name, role) {
+export function setName(paneId, name, role, capabilities) {
   const value = String(name ?? "").trim()
   if (!value) throw new Error("name пустой")
   tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_name", value])
   if (role !== undefined) {
     tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_role", String(role ?? "").trim()])
+  }
+  if (capabilities !== undefined) {
+    const list = Array.isArray(capabilities)
+      ? capabilities
+      : String(capabilities ?? "")
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean)
+    tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_caps", list.join(",")])
   }
   try {
     const windowId = tmux(["display-message", "-p", "-t", paneId, "#{window_id}"]).trim()
@@ -243,4 +255,17 @@ export function setName(paneId, name, role) {
     // переименование окна — необязательное
   }
   return value
+}
+
+/** Мягкое уведомление в pane (tmux status message + option), не вставляя текст в промпт. */
+export function notifyPane(paneId, message) {
+  if (!paneId) return false
+  const text = String(message ?? "").slice(0, 300)
+  try {
+    tmux(["set-option", "-p", "-t", paneId, "@tmux_agents_notice", text])
+    tmux(["display-message", "-d", "5000", "-t", paneId, text])
+    return true
+  } catch {
+    return false
+  }
 }

@@ -41,15 +41,17 @@ function writeTask(task, env = process.env) {
   return task
 }
 
-export function createTask({ from, to, text, title }, env = process.env) {
+export function createTask({ from, to, text, title, fromPane, toPane }, env = process.env) {
   const now = Date.now()
   const task = {
     id: newTaskId(),
     from: from || "unknown",
     to: to || "unknown",
+    fromPane: fromPane || "",
+    toPane: toPane || "",
     title: title || "",
     text: String(text ?? ""),
-    status: "pending", // pending | done | failed
+    status: "pending", // pending | done | failed | cancelled
     result: "",
     error: "",
     createdAt: now,

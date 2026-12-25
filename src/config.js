@@ -10,6 +10,18 @@ export const DEFAULT_INDICATION = {
   error: { style: "fg=colour160,bold", label: "error" },
 }
 
+export const DEFAULT_POLICY = {
+  // allow_any=true — делегировать можно любому; false — только пары из allowed.
+  allow_any: true,
+  // allowed: [{ from: "Огонёк", to: "Зеленушка" }] или строки "огонёк->зеленушка"; "*" — любой.
+  allowed: [],
+  max_pending_total: 100,
+  max_pending_per_target: 10,
+  max_timeout_ms: 3600000,
+  max_task_chars: 20000,
+  notify_on_reply: true,
+}
+
 export const DEFAULT_CONFIG = {
   // Авто-панели для дочерних (subagent) сессий: list/send/read + viewer.
   auto_spawn: true,
@@ -21,6 +33,10 @@ export const DEFAULT_CONFIG = {
   // Индикация состояния агента в tmux (pane style + @tmux_agents_state).
   indicate: true,
   indication: DEFAULT_INDICATION,
+  // Политики делегирования и лимиты.
+  policy: DEFAULT_POLICY,
+  // При старте плагина напомнить исполнителям о pending-задачах.
+  recover_pending: true,
 }
 
 export function configPath(env = process.env) {
@@ -34,6 +50,11 @@ export function mergeConfig(fileConfig = {}, options = {}) {
     ...DEFAULT_INDICATION,
     ...(fileConfig && fileConfig.indication ? fileConfig.indication : {}),
     ...(options && options.indication ? options.indication : {}),
+  }
+  merged.policy = {
+    ...DEFAULT_POLICY,
+    ...(fileConfig && fileConfig.policy ? fileConfig.policy : {}),
+    ...(options && options.policy ? options.policy : {}),
   }
   return merged
 }

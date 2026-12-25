@@ -1,85 +1,76 @@
 ---
 name: tmux-agents
-description: Общение с другими OpenCode-агентами через tmux — найти pane, отправить задачу/вопрос, прочитать экран и ответ; открыть/закрыть viewer-pane; состояние агентов в tmux. Используй, когда просят передать сообщение другому агенту, спросить его, узнать, что он делает, или посмотреть за субагентом.
+description: Общение и координация OpenCode-агентов через tmux — имена, роли, capabilities, поручения (delegate/reply/ask), fan-out, реестр и политика делегирования, viewer-панели, индикация состояния. Используй, когда просят передать задачу/вопрос другому агенту, узнать, что он делает, посмотреть за субагентом или настроить связку агентов.
 ---
 
-# Общение агентов через tmux
+# Агенты через tmux
 
 Плагин `opencode-tmux-agents` даёт инструменты:
 
-- `tmux_agents_list` — список tmux-pane с OpenCode-агентами (`%id | команда | title [state] | каталог`),
-  `all: true` — все pane. Внизу — tracked pane (viewer'ы).
-- `tmux_agents_send` — отправить сообщение в pane (`target` — id `%6` или уникальная подстрока
-  title/path, `text`). Многострочный текст отправляется через `paste-buffer`, короткий — `send-keys`.
-- `tmux_agents_read` — прочитать экран pane (`target`, `lines` — сколько строк с конца, по умолчанию 80).
-- `tmux_agents_spawn` — открыть tmux-pane с live-просмотром сессии OpenCode
-  (`opencode --session <id>`); без `sessionID` — текущей сессии.
-- `tmux_agents_close` — закрыть pane по `sessionID` (если tracked) или по id/title/path pane.
+**Связь**
+- `tmux_agents_list` — pane с OpenCode-агентами (`[имя/роль:caps] %id | команда | title [state] | каталог`); `all: true` — все pane.
+- `tmux_agents_send` — отправить текст в pane (`target` — имя, `%6` или подстрока title/path).
+- `tmux_agents_read` — прочитать экран pane (`target`, `lines`).
+- `tmux_agents_ask` — отправить вопрос и дождаться ответа по экрану (ждёт `session.idle`, fallback — стабилизация экрана).
 
-## Имена агентов
+**Идентичность и реестр**
+- `tmux_agents_name` — имя, `role` и `capabilities` агента (`{ name, role, capabilities, target? }`; без target — текущая сессия).
+- `tmux_agents_roster` — JSON-реестр: pane, имя, роль, capabilities, состояние, каталог, сессия + политика + сводка задач.
+- `tmux_agents_policy` — текущая политика делегирования и можно ли делегировать указанному `target`.
 
-- У каждого агента может быть человекочитаемое имя (никнейм): «огонёк», «зеленушка» и т.п.
-  Оно хранится в tmux pane option `@tmux_agents_name` и показывается в `tmux_agents_list`.
-- Назначить/сменить имя: `tmux_agents_name({ name: "Огонёк" })` — текущей сессии;
-  `tmux_agents_name({ name: "Зеленушка", target: "%6" })` — другому pane.
-- Дальше `target` в `send/read/ask/close` можно указывать по имени: `target: "зеленушка"`
-  (регистр и ё/е не важны). Если в окне один pane, окно tmux тоже переименовывается.
-- `tmux_agents_ask({ target: "зеленушка", text: "..." })` — отправить поручение и дождаться
-  ответа: ждёт `session.idle` целевой сессии (fallback — стабилизация экрана), возвращает экран с ответом.
+**Поручения (надёжный протокол)**
+- `tmux_agents_delegate({ target, task, title?, timeout_ms? })` — создать задачу, отправить в tmux-pane и ждать `tmux_agents_reply`; возвращает `{ task_id, status, result, replied, timed_out }`.
+- `tmux_agents_reply({ task_id, status: "done"|"failed", result, error? })` — ответить на задачу.
+- `tmux_agents_tasks({ status?, limit? })` — список задач и сводка (`pending/done/failed/cancelled`).
+- `tmux_agents_fanout({ targets?, capability?, task, title?, timeout_ms? })` — разослать поручение нескольким исполнителям (по именам/pane или по capability) и дождаться всех.
+- `tmux_agents_cancel({ task_id })` — отменить pending-задачу.
+
+**Панели**
+- `tmux_agents_spawn` — открыть viewer-pane (`opencode --session <id>`), по умолчанию текущей сессии.
+- `tmux_agents_close` — закрыть pane по sessionID (tracked) или по id/title/path.
 
 ## Сценарий «Огонёк → Зеленушка»
 
-1. `tmux_agents_name({ name: "Огонёк", role: "coordinator" })` — назвать эту сессию (координатор).
-2. `tmux_agents_list` → найти pane исполнителя;
-   `tmux_agents_name({ target: "%6", name: "Зеленушка", role: "executor" })`.
-3. В цикле поручений:
-   - `tmux_agents_delegate({ target: "зеленушка", task: "<поручение>", title: "..." })` —
-     создаёт `task_id`, шлёт задачу в pane и ждёт `tmux_agents_reply`; возвращает
-     `{ task_id, status, result, replied, timed_out }`;
-   - обработать `result`, обновить свой план/статус и выдать следующее поручение;
-   - если поручение длинное и вернулся `timed_out: true` — проверить позже
-     `tmux_agents_tasks({ status: "pending" })` или `tmux_agents_tasks()`;
-   - быстрый вопрос по экрану — `tmux_agents_ask({ target: "зеленушка", text: "..." })`.
-4. Состояние «зеленушки» видно в `tmux_agents_list` (`[working]`, `[permission]`, `[done]`, ...).
+1. `tmux_agents_name({ name: "Огонёк", role: "coordinator", capabilities: ["planning","tmux"] })`.
+2. `tmux_agents_list` / `tmux_agents_roster` → найти исполнителя;
+   `tmux_agents_name({ target: "%6", name: "Зеленушка", role: "executor", capabilities: ["coding","review"] })`.
+3. Цикл поручений:
+   - `tmux_agents_delegate({ target: "зеленушка", task: "<поручение>", title: "..." })` → `result`;
+   - обработать `result`, обновить свой процесс, выдать следующее поручение;
+   - `timed_out: true` → позже `tmux_agents_tasks({ status: "pending" })` / `tmux_agents_tasks()`;
+   - несколько исполнителей одновременно → `tmux_agents_fanout({ capability: "coding", task: "..." })`.
+4. Состояние исполнителя — в `list`/`roster` (`working` / `permission` / `question` / `done` / `error`).
 
 ### Протокол задачи (обязателен для исполнителя)
 
-Получив в tmux сообщение `[tmux-agents task <task_id>] от <имя>`:
+Получив в tmux `[tmux-agents task <task_id>] от <имя>`:
 
 1. Выполни поручение.
 2. Вызови `tmux_agents_reply({ task_id: "<task_id>", status: "done" | "failed", result: "<итог>" })`.
-   Результат сохраняется в файле задачи, координатор получит его из `delegate`.
+3. Результат сохраняется в `~/.local/state/opencode/tmux-agents/tasks/<id>.json`; координатор получает его из `delegate`.
+4. Если в задаче сказано «recovery» — значит она осталась pending после рестарта: выполни или верни `failed`.
 
-## Порядок
+## Порядок для быстрых вопросов
 
-1. `tmux_agents_list` — найди target. Если pane id неизвестен или их несколько — адресуй по
-   подстроке title/path; при неоднозначности уточни.
-2. `tmux_agents_read` — убедись, что агент на приглашении ввода, а не в диалоге/меню.
-3. `tmux_agents_send` — передай вопрос или задачу.
-4. `tmux_agents_read` (при необходимости несколько раз с паузой) — прочитай ответ.
-   Пока агент занят, сообщение стоит в очереди; дождись, пока закончится текущая работа.
-   Для ожидания можно использовать shell: `sleep 5` между чтениями.
+1. `tmux_agents_list` — найди target (по имени/title/path).
+2. `tmux_agents_read` — проверь, что pane на приглашении ввода, а не в диалоге/меню.
+3. `tmux_agents_send` или `tmux_agents_ask` (ждёт ответ) → `tmux_agents_read`.
+   Пока агент занят, сообщение стоит в очереди.
 
 ## Авто-панели и индикация
 
-- Для каждой дочерней (subagent) сессии плагин автоматически открывает tmux-pane с
-  `opencode --session <child-id>` (live-вывод) и закрывает его на `session.idle` / `session.deleted`
-  (настраивается `auto_spawn` / `auto_close` в `~/.config/opencode/tmux-agents.json`).
-- Состояние агента пишется в pane option `@tmux_agents_state` и подсвечивает pane:
-  `working`, `permission` (permission.asked), `question` (question.asked), `done` (session.idle),
-  `error` (session.error). Цвета — в `indication` конфиге.
-- В tmux можно показывать состояние в рамке/статусе, например:
-  `set -g pane-border-status top`
-  `set -g pane-border-format '#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pane_title}'`
+- Дочерние (`subagent`) сессии: на `session.created` открывается tmux-pane с `opencode --session <child-id>`, на `session.idle`/`session.deleted` закрывается (`auto_spawn`/`auto_close`).
+- Состояние пишется в `@tmux_agents_state` и подсвечивает pane: `working`, `permission`, `question`, `done`, `error`.
+- Показать в рамке: `set -g pane-border-status top`
+  `set -g pane-border-format '#{?@tmux_agents_name,#{@tmux_agents_name} · ,}#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pane_title}'`
 
 ## Правила
 
-- Не хардкодь `%N` навсегда: id меняется при пересоздании pane — ищи через list.
-- Если агент уже занят, не дублируй сообщения — оно уже в очереди (проверь read).
-- tmux-экран показывает только видимое/scrollback, без структурированных tool-call'ов.
-  Если нужна полная история и обе TUI на одном сервисе OpenCode — дополнительно
-  `opencode session export <session-id>` или `opencode api get /api/session`.
-- Вручную те же действия:
+- Не хардкодь `%N` — pane пересоздаётся; адресуй по имени или ищи через list/roster.
+- Не дублируй сообщения занятому агенту — проверь `read`/`tasks`.
+- `tmux_agents_delegate` предпочтительнее `ask` для поручений: результат структурированный, а не текст экрана.
+- Политика и лимиты — в `~/.config/opencode/tmux-agents.json` (`policy.allowed`, `max_pending_*`, `max_task_chars`, `max_timeout_ms`, `notify_on_reply`).
+- Вручную:
   ```bash
   tmux list-panes -a -F '#{pane_id} #{pane_title} #{pane_current_path}'
   tmux send-keys -t %6 -l 'текст' && tmux send-keys -t %6 Enter

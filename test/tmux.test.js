@@ -4,9 +4,9 @@ import { parsePanes, resolveTarget, isAgentPane } from "../src/tmux.js"
 import { mergeConfig, DEFAULT_CONFIG } from "../src/config.js"
 
 const sample = [
-  "%5\tmain\t1.3\t@1\topencode\tOC | Общение\t/home/a/SDLC\tses_abc\tworking\tОгонёк\tcoordinator",
-  "%6\tmain\t1.2\t@1\topencode\tOC | Спека\t/home/a/bivcode\tses_def\tpermission\tЗеленушка\texecutor",
-  "%2\tmain\t1.1\t@1\tbash\takustov-nb\t/home/a\t\t\t\t",
+  "%5\tmain\t1.3\t@1\topencode\tOC | Общение\t/home/a/SDLC\tses_abc\tworking\tОгонёк\tcoordinator\tcoordination,planning",
+  "%6\tmain\t1.2\t@1\topencode\tOC | Спека\t/home/a/bivcode\tses_def\tpermission\tЗеленушка\texecutor\tcoding,review",
+  "%2\tmain\t1.1\t@1\tbash\takustov-nb\t/home/a\t\t\t\t\t",
 ].join("\n")
 
 test("parsePanes разбирает поля pane", () => {
@@ -17,8 +17,10 @@ test("parsePanes разбирает поля pane", () => {
   assert.equal(panes[0].state, "working")
   assert.equal(panes[0].name, "Огонёк")
   assert.equal(panes[0].role, "coordinator")
+  assert.equal(panes[0].caps, "coordination,planning")
   assert.equal(panes[1].state, "permission")
   assert.equal(panes[1].role, "executor")
+  assert.equal(panes[1].caps, "coding,review")
   assert.equal(panes[2].agentSession, "")
 })
 
@@ -42,12 +44,15 @@ test("isAgentPane отличает opencode от bash", () => {
 
 test("mergeConfig накладывает options и indication", () => {
   const cfg = mergeConfig(
-    { layout: "tiled", indication: { permission: { style: "fg=yellow" } } },
-    { auto_close: false, indication: { done: { style: "fg=red" } } },
+    { layout: "tiled", indication: { permission: { style: "fg=yellow" } }, policy: { allow_any: false } },
+    { auto_close: false, indication: { done: { style: "fg=red" } }, policy: { max_pending_total: 7 } },
   )
   assert.equal(cfg.layout, "tiled")
   assert.equal(cfg.auto_close, false)
   assert.equal(cfg.indication.permission.style, "fg=yellow")
   assert.equal(cfg.indication.done.style, "fg=red")
   assert.equal(cfg.indication.question.style, DEFAULT_CONFIG.indication.question.style)
+  assert.equal(cfg.policy.allow_any, false)
+  assert.equal(cfg.policy.max_pending_total, 7)
+  assert.equal(cfg.policy.max_pending_per_target, DEFAULT_CONFIG.policy.max_pending_per_target)
 })

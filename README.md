@@ -12,11 +12,13 @@
 ## Возможности
 
 ### 1. Общение агент ↔ агент через tmux
-- `tmux_agents_list` — найти OpenCode-pane (`[имя] %id | команда | title [state] | каталог`)
-- `tmux_agents_name` — дать pane/агенту имя (никнейм: «Огонёк», «Зеленушка»); без `target` — текущей сессии
+- `tmux_agents_list` — найти OpenCode-pane (`[имя/роль:caps] %id | команда | title [state] | каталог`)
+- `tmux_agents_name` — имя, роль и capabilities агента («Огонёк», «Зеленушка»); без `target` — текущей сессии
 - `tmux_agents_send` — отправить сообщение/задачу (`target` = имя, `%6` или подстрока title/path, `text`; многострочное через `paste-buffer`)
 - `tmux_agents_read` — прочитать экран pane (`capture-pane` + scrollback)
 - `tmux_agents_ask` — отправить поручение и дождаться ответа (ждёт `session.idle` целевой сессии, fallback — стабилизация экрана), вернуть экран с ответом
+- `tmux_agents_delegate` / `tmux_agents_reply` / `tmux_agents_tasks` / `tmux_agents_fanout` / `tmux_agents_cancel` — структурированные задачи (см. ниже)
+- `tmux_agents_roster` / `tmux_agents_policy` — реестр агентов и политика делегирования
 
 Имена хранятся в tmux pane option `@tmux_agents_name`; `target` в `send/read/ask/close` понимает имя без учёта регистра и ё/е. Если в окне один pane, окно tmux тоже переименовывается. Показать имена в рамке:
 
@@ -97,6 +99,31 @@ set -g pane-border-format '#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pa
 ```
 
 Или как npm-пакет (после публикации): `opencode plugin add opencode-tmux-agents`.
+
+## Политики, лимиты, восстановление
+
+Секция `policy` в `~/.config/opencode/tmux-agents.json`:
+
+```json
+"policy": {
+  "allow_any": true,
+  "allowed": [{ "from": "Огонёк", "to": "Зеленушка" }],
+  "max_pending_total": 100,
+  "max_pending_per_target": 10,
+  "max_timeout_ms": 3600000,
+  "max_task_chars": 20000,
+  "notify_on_reply": true
+}
+```
+
+- `allow_any: false` — делегировать можно только по парам `allowed` (объекты `{from,to}` или строки `"огонёк->зеленушка"`, `"*"` — любой).
+- Лимиты проверяются перед созданием задачи; при превышении `delegate/fanout` возвращают ошибку.
+- `tmux_agents_policy({ target })` — посмотреть политику и можно ли делегировать.
+- `tmux_agents_roster` — JSON-реестр агентов (имя, роль, capabilities, состояние) + сводка задач.
+- `tmux_agents_fanout` — одно поручение нескольким исполнителям (`targets` или `capability`).
+- `tmux_agents_cancel` — отменить pending-задачу.
+- `recover_pending: true` — при старте плагина pending-задачи напоминаются исполнителям (сообщение `[tmux-agents recovery]`).
+- `notify_on_reply: true` — если координатор уже не ждёт синхронно, ему показывается tmux-уведомление о завершении задачи.
 
 ## Конфиг
 

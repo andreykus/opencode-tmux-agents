@@ -27,8 +27,10 @@ import {
   closePane,
   setIndication,
   setName,
+  notifyPane,
 } from "./src/tmux.js"
-import { createTask, getTask, updateTask, listTasks, waitTask } from "./src/tasks.js"
+import { createTask, getTask, updateTask, listTasks, waitTask, resolveTaskId } from "./src/tasks.js"
+import { assertDelegateAllowed, policyLimits, canDelegate, normalizeName } from "./src/policy.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -38,7 +40,9 @@ const trackedPanes = new Map() // sessionID -> { paneId, autoClose }
 const pendingSpawns = new Set()
 const sessionIdleAt = new Map() // sessionID -> timestamp последнего idle
 const sessionBusyAt = new Map() // sessionID -> timestamp последнего busy
+const waitingTasks = new Set() // task_id, которые прямо сейчас ждёт delegate/fanout
 let eventsStarted = false
+let recoveryDone = false
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -249,13 +253,6 @@ function paneToSessionID(pane) {
   return null
 }
 
-function normalizeName(value) {
-  return String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .replaceAll("ё", "е")
-}
-
 async function waitForSessionReply(sessionID, startedAt, timeoutMs) {
   while (Date.now() - startedAt < timeoutMs) {
     await sleep(500)
@@ -293,6 +290,12 @@ async function waitForScreenStable(pane, baseline, timeoutMs) {
   return false
 }
 
+function currentPaneId(toolCtx) {
+  const sid = toolCtx?.sessionID
+  if (!sid) return ""
+  return findSessionPane(sid) || ""
+}
+
 function currentAgentName(ctx, toolCtx) {
   const sid = toolCtx?.sessionID
   if (!sid) return "unknown"
@@ -304,6 +307,82 @@ function currentAgentName(ctx, toolCtx) {
     return pane?.name || pid
   } catch {
     return pid
+  }
+}
+
+function capsList(pane) {
+  return String(pane?.caps || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean)
+}
+
+function checkDelegate(config, from, to, text) {
+  const pending = listTasks({ status: "pending", limit: 500 })
+  assertDelegateAllowed(config?.policy || {}, { from, to, text, pendingTasks: pending })
+}
+
+function clampTimeout(config, value, fallback = 300000) {
+  const max = policyLimits(config?.policy || {}).max_timeout_ms
+  const timeout = Number(value) > 0 ? Number(value) : fallback
+  return Math.min(Math.max(timeout, 1000), max)
+}
+
+function buildTaskMessage(task, from) {
+  return (
+    `[tmux-agents task ${task.id}] от ${from}\n` +
+    `${task.text}\n` +
+    `---\n` +
+    `Когда выполнишь, вызови инструмент tmux_agents_reply с ` +
+    `task_id="${task.id}", status="done" (или "failed") и result="краткий итог/ссылки".`
+  )
+}
+
+function rosterData(all = false, config = null) {
+  const panes = listPanes()
+  const shown = all ? panes : panes.filter(isAgentPane)
+  return {
+    agents: shown
+      .map((p) => ({
+        pane: p.id,
+        name: p.name || "",
+        role: p.role || "",
+        capabilities: capsList(p),
+        state: p.state || "",
+        title: p.title || "",
+        directory: p.path || "",
+        session: p.agentSession || "",
+        command: p.command || "",
+      }))
+      .sort((a, b) => a.pane.localeCompare(b.pane)),
+    policy: config
+      ? {
+          allow_any: config.policy?.allow_any !== false,
+          allowed: Array.isArray(config.policy?.allowed) ? config.policy.allowed : [],
+          limits: policyLimits(config.policy || {}),
+        }
+      : undefined,
+  }
+}
+
+async function recoverPendingTasks(ctx, config) {
+  if (config?.recover_pending === false) return
+  const pending = listTasks({ status: "pending", limit: 500 })
+  for (const task of pending) {
+    try {
+      const pane = resolveTarget(task.to)
+      if (!pane || !isAgentPane(pane)) continue
+      sendText(
+        pane,
+        `[tmux-agents recovery] Задача ${task.id} от ${task.from} ещё в статусе pending.\n` +
+          `${task.text}\n` +
+          `---\n` +
+          `Если выполнил — вызови tmux_agents_reply({ task_id: "${task.id}", status: "done", result: "..." }); ` +
+          `если задача уже не актуальна — status: "failed", error: "cancelled after restart".`,
+      )
+    } catch (error) {
+      console.error(`[tmux-agents] recover task ${task.id} failed: ${error?.message || error}`)
+    }
   }
 }
 
@@ -407,12 +486,17 @@ function registerTools(ctx, config) {
     editor.add({
       name: "tmux_agents_name",
       description:
-        "Задать/изменить человекочитаемое имя (никнейм) агента/pane: например «огонёк», «зеленушка», и роль (coordinator/executor/...). После этого по имени работают tmux_agents_send/read/ask/close/delegate. Без target — текущая сессия.",
+        "Задать/изменить человекочитаемое имя (никнейм) агента/pane: «огонёк», «зеленушка»; роль (coordinator/executor/...) и capabilities (что умеет, через запятую или массивом). После этого по имени/роли работают send/read/ask/close/delegate/fanout. Без target — текущая сессия.",
       input: {
         type: "object",
         properties: {
           name: { type: "string", description: "Имя агента, например Огонёк" },
           role: { type: "string", description: "Роль, например coordinator или executor" },
+          capabilities: {
+            type: "array",
+            items: { type: "string" },
+            description: "Список умений/возможностей агента, например [\"coding\", \"review\"]",
+          },
           target: { type: "string", description: "id pane / имя / подстрока title/path; по умолчанию — текущая сессия" },
         },
         required: ["name"],
@@ -430,10 +514,24 @@ function registerTools(ctx, config) {
           if (!pid) throw new Error("не нашёл pane текущей сессии; укажи target")
           pane = resolveTarget(pid)
         }
-        const saved = setName(pane.id, name, input?.role)
+        const caps = Array.isArray(input?.capabilities)
+          ? input.capabilities.map((x) => String(x).trim()).filter(Boolean)
+          : input?.capabilities !== undefined
+            ? String(input.capabilities)
+                .split(",")
+                .map((x) => x.trim())
+                .filter(Boolean)
+            : undefined
+        const saved = setName(pane.id, name, input?.role, caps)
         return {
           content: JSON.stringify(
-            { named: true, pane: pane.id, name: saved, role: input?.role ?? pane.role ?? "" },
+            {
+              named: true,
+              pane: pane.id,
+              name: saved,
+              role: input?.role ?? pane.role ?? "",
+              capabilities: caps ?? capsList(pane),
+            },
             null,
             2,
           ),
@@ -461,16 +559,27 @@ function registerTools(ctx, config) {
         await populateSessions(ctx)
         const from = currentAgentName(ctx, toolCtx)
         const to = pane.name || pane.id
-        const timeout = Math.min(Math.max(Number(input?.timeout_ms) || 300000, 1000), 3600000)
-        const task = createTask({ from, to, text: input?.task, title: input?.title })
-        const note =
-          `[tmux-agents task ${task.id}] от ${from}\n` +
-          `${String(input?.task || "")}\n` +
-          `---\n` +
-          `Когда выполнишь, вызови инструмент tmux_agents_reply с ` +
-          `task_id="${task.id}", status="done" (или "failed") и result="краткий итог/ссылки".`
-        sendText(pane, note)
-        const { task: doneTask, timedOut } = await waitTask(task.id, { timeoutMs: timeout })
+        checkDelegate(config, from, to, input?.task)
+        const timeout = clampTimeout(config, input?.timeout_ms, 300000)
+        const task = createTask({
+          from,
+          to,
+          text: input?.task,
+          title: input?.title,
+          fromPane: currentPaneId(toolCtx),
+          toPane: pane.id,
+        })
+        sendText(pane, buildTaskMessage(task, from))
+        waitingTasks.add(task.id)
+        let doneTask = task
+        let timedOut = false
+        try {
+          const result = await waitTask(task.id, { timeoutMs: timeout })
+          doneTask = result.task || task
+          timedOut = result.timedOut
+        } finally {
+          waitingTasks.delete(task.id)
+        }
         return {
           content: JSON.stringify(
             {
@@ -514,6 +623,180 @@ function registerTools(ctx, config) {
           error: String(input?.error ?? ""),
           completedAt: Date.now(),
         })
+        // Уведомить координатора, если он уже не ждёт ответ синхронно.
+        if (
+          config?.policy?.notify_on_reply !== false &&
+          updated.fromPane &&
+          !waitingTasks.has(updated.id)
+        ) {
+          const preview = updated.result ? `: ${String(updated.result).slice(0, 120)}` : ""
+          notifyPane(
+            updated.fromPane,
+            `tmux-agents: задача ${updated.id} ${updated.status} от ${updated.to}${preview}`,
+          )
+        }
+        return { content: JSON.stringify(updated, null, 2) }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_fanout",
+      description:
+        "Разослать одно поручение нескольким исполнителям (targets: имена/pane или capability — все агенты с этим умением). Создаёт по задаче каждому, ждёт ответы и возвращает агрегированный результат.",
+      input: {
+        type: "object",
+        properties: {
+          targets: {
+            type: "array",
+            items: { type: "string" },
+            description: "Имена/pane исполнителей (например [\"зеленушка\"])",
+          },
+          capability: { type: "string", description: "Выбрать всех агентов с этим capability" },
+          task: { type: "string", description: "Текст поручения" },
+          title: { type: "string", description: "Краткий заголовок задачи" },
+          timeout_ms: { type: "number", description: "Сколько ждать ответы, мс" },
+        },
+        required: ["task"],
+        additionalProperties: false,
+      },
+      execute: async (input, toolCtx) => {
+        let panes = []
+        if (Array.isArray(input?.targets) && input.targets.length) {
+          for (const t of input.targets) panes.push(resolveTarget(t))
+        } else if (input?.capability) {
+          const cap = normalizeName(input.capability)
+          panes = listPanes().filter(
+            (p) =>
+              isAgentPane(p) &&
+              capsList(p)
+                .map(normalizeName)
+                .includes(cap),
+          )
+          if (!panes.length) throw new Error(`нет агентов с capability "${input.capability}"`)
+        } else {
+          throw new Error("нужен targets или capability")
+        }
+        const unique = [...new Map(panes.map((p) => [p.id, p])).values()]
+        await populateSessions(ctx)
+        const from = currentAgentName(ctx, toolCtx)
+        const fromPane = currentPaneId(toolCtx)
+        const timeout = clampTimeout(config, input?.timeout_ms, 300000)
+        const jobs = unique.map((pane) => {
+          const to = pane.name || pane.id
+          checkDelegate(config, from, to, input?.task)
+          const task = createTask({
+            from,
+            to,
+            text: input?.task,
+            title: input?.title,
+            fromPane,
+            toPane: pane.id,
+          })
+          sendText(pane, buildTaskMessage(task, from))
+          waitingTasks.add(task.id)
+          return { pane, task }
+        })
+        const results = await Promise.all(
+          jobs.map(async ({ pane, task }) => {
+            try {
+              const { task: doneTask, timedOut } = await waitTask(task.id, { timeoutMs: timeout })
+              return {
+                task_id: task.id,
+                to: pane.name || pane.id,
+                pane: pane.id,
+                replied: !timedOut,
+                timed_out: timedOut,
+                status: doneTask?.status || "pending",
+                result: doneTask?.result || "",
+                error: doneTask?.error || "",
+              }
+            } finally {
+              waitingTasks.delete(task.id)
+            }
+          }),
+        )
+        return {
+          content: JSON.stringify(
+            {
+              from,
+              count: results.length,
+              replied: results.filter((r) => r.replied).length,
+              results,
+            },
+            null,
+            2,
+          ),
+        }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_roster",
+      description:
+        "Реестр агентов (JSON): pane, имя, роль, capabilities, состояние, title, каталог, сессия + политика делегирования и сводка задач. Используй для выбора исполнителя/проверки, кому можно делегировать.",
+      input: {
+        type: "object",
+        properties: {
+          all: { type: "boolean", description: "Включить все pane, не только opencode" },
+        },
+        additionalProperties: false,
+      },
+      execute: async (input) => {
+        const data = rosterData(Boolean(input?.all), config)
+        const tasks = listTasks({ limit: 500 })
+        data.tasks = {
+          pending: tasks.filter((t) => t.status === "pending").length,
+          done: tasks.filter((t) => t.status === "done").length,
+          failed: tasks.filter((t) => t.status === "failed").length,
+          cancelled: tasks.filter((t) => t.status === "cancelled").length,
+        }
+        return { content: JSON.stringify(data, null, 2) }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_policy",
+      description:
+        "Показать текущую политику делегирования (allow_any, allowed-пары, лимиты) и разрешено ли текущему агенту делегировать указанному target.",
+      input: {
+        type: "object",
+        properties: {
+          target: { type: "string", description: "Проверить, может ли текущий агент делегировать этому агенту" },
+        },
+        additionalProperties: false,
+      },
+      execute: async (input, toolCtx) => {
+        const policy = config?.policy || {}
+        const out = {
+          allow_any: policy.allow_any !== false,
+          allowed: Array.isArray(policy.allowed) ? policy.allowed : [],
+          limits: policyLimits(policy),
+          notify_on_reply: policy.notify_on_reply !== false,
+        }
+        if (input?.target) {
+          const pane = resolveTarget(input.target)
+          const from = currentAgentName(ctx, toolCtx)
+          out.from = from
+          out.to = pane.name || pane.id
+          out.can_delegate = canDelegate(policy, out.from, out.to)
+        }
+        return { content: JSON.stringify(out, null, 2) }
+      },
+    })
+
+    editor.add({
+      name: "tmux_agents_cancel",
+      description: "Отменить pending-задачу (status=cancelled), например если она устарела или исполнитель недоступен.",
+      input: {
+        type: "object",
+        properties: {
+          task_id: { type: "string", description: "ID задачи (полный или префикс)" },
+        },
+        required: ["task_id"],
+        additionalProperties: false,
+      },
+      execute: async (input) => {
+        const updated = updateTask(input.task_id, { status: "cancelled", completedAt: Date.now() })
         return { content: JSON.stringify(updated, null, 2) }
       },
     })
@@ -521,7 +804,7 @@ function registerTools(ctx, config) {
     editor.add({
       name: "tmux_agents_tasks",
       description:
-        "Список задач/поручений между агентами (id, статус, от кого/кому, заголовок, результат). Фильтр status: pending | done | failed.",
+        "Список задач/поручений между агентами (сводка + id, статус, от кого/кому, заголовок, результат). Фильтр status: pending | done | failed | cancelled.",
       input: {
         type: "object",
         properties: {
@@ -531,14 +814,22 @@ function registerTools(ctx, config) {
         additionalProperties: false,
       },
       execute: async (input) => {
+        const all = listTasks({ limit: 500 })
+        const counts = {
+          pending: all.filter((t) => t.status === "pending").length,
+          done: all.filter((t) => t.status === "done").length,
+          failed: all.filter((t) => t.status === "failed").length,
+          cancelled: all.filter((t) => t.status === "cancelled").length,
+        }
+        const summary = `pending: ${counts.pending} | done: ${counts.done} | failed: ${counts.failed} | cancelled: ${counts.cancelled}`
         const tasks = listTasks({ status: input?.status, limit: Number(input?.limit) || 20 })
-        if (!tasks.length) return { content: "задач нет" }
+        if (!tasks.length) return { content: summary + "\nзадач нет" }
         const lines = tasks.map((t) => {
           const result = t.result ? ` → ${String(t.result).slice(0, 200)}` : ""
           const err = t.error ? ` ! ${String(t.error).slice(0, 120)}` : ""
           return `${t.id} | ${t.status} | ${t.from} → ${t.to}${t.title ? ` | ${t.title}` : ""}${result}${err}`
         })
-        return { content: lines.join("\n") }
+        return { content: summary + "\n" + lines.join("\n") }
       },
     })
 
@@ -707,9 +998,14 @@ export default {
     if (process.env.TMUX || config.indicate || config.auto_spawn) {
       await populateSessions(ctx)
       const stopEvents = startEvents(ctx, config)
+      if (!recoveryDone) {
+        recoveryDone = true
+        void recoverPendingTasks(ctx, config)
+      }
       return () => {
         if (stopEvents) stopEvents()
         eventsStarted = false
+        recoveryDone = false
       }
     }
   },

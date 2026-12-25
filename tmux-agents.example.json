@@ -5,5 +5,17 @@
   "main_pane_size": 60,
   "split": "-h",
   "spawn_command": "opencode --session {sessionID}",
-  "indicate": true
+  "indicate": true,
+  "recover_pending": true,
+  "policy": {
+    "allow_any": true,
+    "allowed": [
+      { "from": "Огонёк", "to": "Зеленушка" }
+    ],
+    "max_pending_total": 100,
+    "max_pending_per_target": 10,
+    "max_timeout_ms": 3600000,
+    "max_task_chars": 20000,
+    "notify_on_reply": true
+  }
 }
