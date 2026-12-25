@@ -61,11 +61,11 @@ tmux_agents_tasks()                                           # статусы �
 | `done` | `session.idle` | мягко-красный (`colour131`) |
 | `error` | `session.error` | красный (`colour160`) |
 
-Пример для tmux (`~/.tmux.conf`), чтобы видеть состояние в рамке:
+Пример для tmux (`~/.tmux.conf`), чтобы видеть имя и состояние в рамке:
 
 ```tmux
 set -g pane-border-status top
-set -g pane-border-format '#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pane_title}'
+set -g pane-border-format '#{?@tmux_agents_name,#{@tmux_agents_name} · ,}#{?@tmux_agents_state,[#{@tmux_agents_state}] · ,}#{pane_title}'
 ```
 
 Окно в status bar: агрегированное состояние пишется в window option `@tmux_agents_window_state`
@@ -73,10 +73,12 @@ set -g pane-border-format '#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pa
 `window-status-style`, а при переходе в окно подсветка сбрасывается хуком:
 
 ```tmux
-set -g window-status-format '#{?@tmux_agents_state,#[fg=colour179,bold]#{@tmux_agents_state} #[default],}#[fg=#4C566A] #I:#W '
-set -g window-status-current-format '#{?@tmux_agents_state,#[fg=colour179,bold]#{@tmux_agents_state} #[default],}#[fg=#88C0D0,bold] #I:#W '
+set -g window-status-format '#{?@tmux_agents_window_state,[#{@tmux_agents_window_state}] ,}#[fg=#4C566A] #I:#W '
+set -g window-status-current-format '#{?@tmux_agents_window_state,[#{@tmux_agents_window_state}] ,}#[fg=#88C0D0,bold] #I:#W '
 set-hook -g after-select-window 'set-window-option window-status-style default'
 ```
+
+Важно: внутри ветвей `#{?...}` нельзя использовать запятые (например, `#[fg=...,bold]`) — tmux 3.4 обрезает формат; стиль задавайте через `select-pane -P` / `window-status-style`.
 
 ## Установка
 

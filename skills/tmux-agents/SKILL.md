@@ -60,12 +60,13 @@ description: Общение и координация OpenCode-агентов ч
 ## Авто-панели и индикация
 
 - Дочерние (`subagent`) сессии: на `session.created` открывается tmux-pane с `opencode --session <child-id>`, на `session.idle`/`session.deleted` закрывается (`auto_spawn`/`auto_close`).
-- Состояние пишется в `@tmux_agents_state` (pane и агрегированно на окно `@tmux_agents_state`), подсвечивает pane (`select-pane -P`) и окно в status bar (`window-status-style`); приоритет агрегата: permission > question > error > done > working.
+- Состояние пишется в pane option `@tmux_agents_state` (и агрегированно в window option `@tmux_agents_window_state`), подсвечивает pane (`select-pane -P`) и окно в status bar (`window-status-style`); приоритет агрегата: permission > question > error > done > working.
 - Показать в рамке: `set -g pane-border-status top`
-  `set -g pane-border-format '#{?@tmux_agents_name,#{@tmux_agents_name} · ,}#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pane_title}'`
+  `set -g pane-border-format '#{?@tmux_agents_name,#{@tmux_agents_name} · ,}#{?@tmux_agents_state,[#{@tmux_agents_state}] · ,}#{pane_title}'`
 - Показать в строке статуса окна:
-  `set -g window-status-format '#{?@tmux_agents_state,#{@tmux_agents_state} ,}#I:#W '`
+  `set -g window-status-format '#{?@tmux_agents_window_state,[#{@tmux_agents_window_state}] ,}#I:#W '`
   `set-hook -g after-select-window 'set-window-option window-status-style default'` (сброс подсветки при переходе в окно)
+- В `#{?...}` ветвях не используйте запятые (стили `#[...]`) — tmux 3.4 обрезает такой формат.
 
 ## Правила
 
