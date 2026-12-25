@@ -68,7 +68,7 @@ set -g pane-border-status top
 set -g pane-border-format '#{?@tmux_agents_state,#{@tmux_agents_state} · ,}#{pane_title}'
 ```
 
-Окно в status bar: агрегированное состояние пишется в window option `@tmux_agents_state`
+Окно в status bar: агрегированное состояние пишется в window option `@tmux_agents_window_state`
 (приоритет: `permission > question > error > done > working`), окно красится через
 `window-status-style`, а при переходе в окно подсветка сбрасывается хуком:
 

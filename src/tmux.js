@@ -243,10 +243,10 @@ export function refreshWindowState(windowId, config) {
     const aggregate = STATE_PRIORITY.find((s) => states.includes(s)) || ""
     if (aggregate) {
       const style = config?.indication?.[aggregate]?.style || "default"
-      tmux(["set-option", "-w", "-t", windowId, "@tmux_agents_state", aggregate])
+      tmux(["set-option", "-w", "-t", windowId, "@tmux_agents_window_state", aggregate])
       tmux(["set-window-option", "-t", windowId, "window-status-style", style])
     } else {
-      tmux(["set-option", "-w", "-u", "-t", windowId, "@tmux_agents_state"])
+      tmux(["set-option", "-w", "-u", "-t", windowId, "@tmux_agents_window_state"])
       tmux(["set-window-option", "-t", windowId, "window-status-style", "default"])
     }
   } catch (error) {
