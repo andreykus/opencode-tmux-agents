@@ -13,6 +13,7 @@
  */
 
 import fs from "node:fs"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { loadConfig } from "./src/config.js"
@@ -44,7 +45,6 @@ const trackedPanes = new Map() // sessionID -> { paneId, autoClose }
 const pendingSpawns = new Set()
 const sessionIdleAt = new Map() // sessionID -> timestamp последнего idle
 const sessionBusyAt = new Map() // sessionID -> timestamp последнего busy
-const waitingTasks = new Set() // task_id, которые прямо сейчас ждёт delegate/fanout
 let eventsStarted = false
 let recoveryDone = false
 
@@ -419,6 +419,40 @@ function clampTimeout(config, value, fallback = 300000) {
   return Math.min(Math.max(timeout, 1000), max)
 }
 
+// Разные location могут исполнять delegate и reply в разных экземплярах.
+// Решение о способе доставки принимаем по одному и тому же сроку из записи.
+async function waitReply(task, pane) {
+  const { task: latest } = await waitTask(task.id, { deadline: task.waitUntil })
+  const replied = latest && latest.status !== "pending" && latest.completedAt < task.waitUntil
+  const value = replied ? latest : task
+  return {
+    task_id: task.id, to: task.to, pane: pane.id,
+    replied: Boolean(replied), timed_out: !replied,
+    status: value.status, result: value.result, error: value.error,
+  }
+}
+
+async function notifyReply(ctx, config, task) {
+  if (task.notifyOnReply === false || config.policy?.notify_on_reply === false ||
+      task.completedAt < task.waitUntil) return
+  if (task.fromSessionID && ctx.session?.synthetic) {
+    const id = "msg_" + createHash("sha256").update(`tmux-reply:${task.id}`).digest("hex").slice(0, 24)
+    try {
+      await ctx.session.synthetic({
+        sessionID: task.fromSessionID, id, resume: true,
+        description: `tmux-agents: ${task.id} ${task.status}`,
+        text: `[tmux-agents result ${task.id}] ${task.status}. ` +
+          `Прочитай полный ответ через tmux_agents_tasks({task_id:"${task.id}"}). ` +
+          "Сообщи пользователю итог, проверки и блокеры. Это результат, не новое поручение; не вызывай reply.",
+      })
+      return
+    } catch (error) {
+      debugLog(`reply ${task.id}: ${error?.message || error}`, config)
+    }
+  }
+  if (task.fromPane) notifyPane(task.fromPane, `tmux-agents: задача ${task.id} ${task.status} от ${task.to}`)
+}
+
 function buildTaskMessage(task, from) {
   return (
     `[tmux-agents task ${task.id}] от ${from}\n` +
@@ -662,36 +696,13 @@ function registerTools(ctx, config) {
           text: input?.task,
           title: input?.title,
           fromPane: currentPaneId(toolCtx),
+          fromSessionID: toolCtx?.sessionID,
+          timeoutMs: timeout,
+          notifyOnReply: config.policy?.notify_on_reply !== false,
           toPane: pane.id,
         })
         sendText(pane, buildTaskMessage(task, from))
-        waitingTasks.add(task.id)
-        let doneTask = task
-        let timedOut = false
-        try {
-          const result = await waitTask(task.id, { timeoutMs: timeout })
-          doneTask = result.task || task
-          timedOut = result.timedOut
-        } finally {
-          waitingTasks.delete(task.id)
-        }
-        return {
-          content: JSON.stringify(
-            {
-              task_id: task.id,
-              from,
-              to,
-              pane: pane.id,
-              replied: !timedOut,
-              timed_out: timedOut,
-              status: doneTask?.status || task.status,
-              result: doneTask?.result || "",
-              error: doneTask?.error || "",
-            },
-            null,
-            2,
-          ),
-        }
+        return { content: JSON.stringify({ from, ...await waitReply(task, pane) }, null, 2) }
       },
     })
 
@@ -712,24 +723,17 @@ function registerTools(ctx, config) {
       },
       execute: async (input) => {
         const status = input?.status === "failed" ? "failed" : "done"
-        const updated = updateTask(input.task_id, {
+        const id = resolveTaskId(input.task_id)
+        const current = id && getTask(id)
+        if (!current) throw new Error(`задача "${input.task_id}" не найдена`)
+        if (current.status !== "pending") return { content: JSON.stringify(current, null, 2) }
+        const updated = updateTask(id, {
           status,
           result: String(input?.result ?? ""),
           error: String(input?.error ?? ""),
           completedAt: Date.now(),
         })
-        // Уведомить координатора, если он уже не ждёт ответ синхронно.
-        if (
-          config?.policy?.notify_on_reply !== false &&
-          updated.fromPane &&
-          !waitingTasks.has(updated.id)
-        ) {
-          const preview = updated.result ? `: ${String(updated.result).slice(0, 120)}` : ""
-          notifyPane(
-            updated.fromPane,
-            `tmux-agents: задача ${updated.id} ${updated.status} от ${updated.to}${preview}`,
-          )
-        }
+        await notifyReply(ctx, config, updated)
         return { content: JSON.stringify(updated, null, 2) }
       },
     })
@@ -785,31 +789,15 @@ function registerTools(ctx, config) {
             text: input?.task,
             title: input?.title,
             fromPane,
+            fromSessionID: toolCtx?.sessionID,
+            timeoutMs: timeout,
+            notifyOnReply: config.policy?.notify_on_reply !== false,
             toPane: pane.id,
           })
           sendText(pane, buildTaskMessage(task, from))
-          waitingTasks.add(task.id)
           return { pane, task }
         })
-        const results = await Promise.all(
-          jobs.map(async ({ pane, task }) => {
-            try {
-              const { task: doneTask, timedOut } = await waitTask(task.id, { timeoutMs: timeout })
-              return {
-                task_id: task.id,
-                to: pane.name || pane.id,
-                pane: pane.id,
-                replied: !timedOut,
-                timed_out: timedOut,
-                status: doneTask?.status || "pending",
-                result: doneTask?.result || "",
-                error: doneTask?.error || "",
-              }
-            } finally {
-              waitingTasks.delete(task.id)
-            }
-          }),
-        )
+        const results = await Promise.all(jobs.map(({ pane, task }) => waitReply(task, pane)))
         return {
           content: JSON.stringify(
             {
@@ -1047,16 +1035,23 @@ function registerTools(ctx, config) {
     editor.add({
       name: "tmux_agents_tasks",
       description:
-        "Список задач/поручений между агентами (сводка + id, статус, от кого/кому, заголовок, результат). Фильтр status: pending | done | failed | cancelled.",
+        "По task_id — полный ответ на поручение в JSON. Без task_id — сводка и список с сокращёнными результатами. Фильтр status: pending | done | failed | cancelled.",
       input: {
         type: "object",
         properties: {
+          task_id: { type: "string", description: "ID задачи или уникальный префикс" },
           status: { type: "string", description: "Фильтр по статусу: pending | done | failed" },
           limit: { type: "number", description: "Сколько последних задач показать (по умолчанию 20)" },
         },
         additionalProperties: false,
       },
       execute: async (input) => {
+        if (input?.task_id) {
+          const id = resolveTaskId(input.task_id)
+          const task = id && getTask(id)
+          if (!task) throw new Error(`задача "${input.task_id}" не найдена`)
+          return { content: JSON.stringify(task, null, 2) }
+        }
         const all = listTasks({ limit: 500 })
         const counts = {
           pending: all.filter((t) => t.status === "pending").length,

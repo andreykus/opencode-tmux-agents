@@ -41,13 +41,16 @@ function writeTask(task, env = process.env) {
   return task
 }
 
-export function createTask({ from, to, text, title, fromPane, toPane }, env = process.env) {
+export function createTask({ from, to, text, title, fromPane, toPane, fromSessionID, timeoutMs, notifyOnReply }, env = process.env) {
   const now = Date.now()
   const task = {
     id: newTaskId(),
     from: from || "unknown",
     to: to || "unknown",
     fromPane: fromPane || "",
+    fromSessionID,
+    waitUntil: timeoutMs == null ? undefined : now + timeoutMs,
+    notifyOnReply,
     toPane: toPane || "",
     title: title || "",
     text: String(text ?? ""),
@@ -116,9 +119,8 @@ export function listTasks({ status, limit = 50 } = {}, env = process.env) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function waitTask(idOrPrefix, { timeoutMs = 120_000, pollMs = 300 } = {}, env = process.env) {
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
+export async function waitTask(idOrPrefix, { timeoutMs = 120_000, pollMs = 300, deadline = Date.now() + timeoutMs } = {}, env = process.env) {
+  for (;;) {
     // если id был префиксом и файл уже есть — resolveTaskId найдёт его
     let id = idOrPrefix
     try {
@@ -126,10 +128,10 @@ export async function waitTask(idOrPrefix, { timeoutMs = 120_000, pollMs = 300 }
     } catch {
       id = idOrPrefix
     }
+    const remaining = deadline - Date.now()
     const task = getTask(id, env)
     if (task && task.status !== "pending") return { task, timedOut: false }
-    await sleep(pollMs)
+    if (remaining <= 0) return { task, timedOut: true }
+    await sleep(Math.min(pollMs, remaining))
   }
-  const id = resolveTaskId(idOrPrefix, env) || idOrPrefix
-  return { task: getTask(id, env), timedOut: true }
 }

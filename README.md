@@ -146,7 +146,7 @@ set-hook -g after-select-window 'set-window-option window-status-style default'
 - `tmux_agents_fanout` — одно поручение нескольким исполнителям (`targets` или `capability`).
 - `tmux_agents_cancel` — отменить pending-задачу.
 - `recover_pending: true` — при старте плагина pending-задачи напоминаются исполнителям (сообщение `[tmux-agents recovery]`).
-- `notify_on_reply: true` — если координатор уже не ждёт синхронно, ему показывается tmux-уведомление о завершении задачи.
+- `notify_on_reply: true` — после таймаута `delegate` или `fanout` ответ `done`/`failed` возобновляет исходную сессию OpenCode через `session.synthetic` с идентификатором поручения. Координатор читает `tmux_agents_tasks({task_id})` без обрезки результата и сообщает итог пользователю. Ответ в срок возвращается только синхронно. Для старых записей без ID сессии и при недоступности API остаётся уведомление tmux. Автоматическая доставка требует общего сервера OpenCode. С `false` результат доступен по ID без пробуждения.
 
 ## Конфиг
 
