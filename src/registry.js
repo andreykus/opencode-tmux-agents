@@ -74,23 +74,12 @@ export function upsertAgent(entry, env = process.env) {
   return next
 }
 
-/** Найти сохранённого агента для pane по каталогу и/или title. */
+/** В одном каталоге могут работать несколько агентов, включая старые Агент-N. */
 export function findRegisteredAgent({ directory, title }, env = process.env) {
-  const agents = readRegistry(env).agents
-  if (!agents.length) return null
-  const dir = String(directory || "")
-  const ttl = String(title || "")
-  if (dir && ttl) {
-    const exact = agents.find((a) => a.directory === dir && a.title === ttl)
-    if (exact) return exact
-  }
-  if (dir) {
-    const byDir = agents.filter((a) => a.directory === dir)
-    if (byDir.length === 1) return byDir[0]
-    if (byDir.length > 1 && ttl) {
-      const byTitle = byDir.find((a) => a.title && ttl.includes(a.title))
-      if (byTitle) return byTitle
-    }
-  }
-  return null
+  if (!directory) return null
+  const matches = listRegistry(env).filter((a) =>
+    a.directory === directory && (!title || a.title === title) &&
+    a.name && !/^агент-\d+$/u.test(normalizeName(a.name)),
+  )
+  return matches.length === 1 ? matches[0] : null
 }

@@ -34,6 +34,7 @@ import {
 import { createTask, getTask, updateTask, listTasks, waitTask, resolveTaskId, stateDir } from "./src/tasks.js"
 import { assertDelegateAllowed, policyLimits, canDelegate, normalizeName } from "./src/policy.js"
 import { upsertAgent, findRegisteredAgent, listRegistry } from "./src/registry.js"
+import { namePool, namingPolicy } from "./src/naming.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -390,6 +391,23 @@ function capsList(pane) {
     .filter(Boolean)
 }
 
+function checkName(name, panes, self) {
+  const key = normalizeName(name)
+  if (panes.some((p) => p.id !== self && normalizeName(p.name) === key)) {
+    throw new Error(`Имя «${name}» уже занято другой панелью`)
+  }
+}
+
+function rememberPane(pane) {
+  upsertAgent({
+    name: pane.name,
+    role: pane.role || "",
+    capabilities: capsList(pane),
+    directory: pane.path,
+    title: pane.title,
+  })
+}
+
 function checkDelegate(config, from, to, text) {
   const pending = listTasks({ status: "pending", limit: 500 })
   assertDelegateAllowed(config?.policy || {}, { from, to, text, pendingTasks: pending })
@@ -433,6 +451,7 @@ function rosterData(all = false, config = null) {
           allow_any: config.policy?.allow_any !== false,
           allowed: Array.isArray(config.policy?.allowed) ? config.policy.allowed : [],
           limits: policyLimits(config.policy || {}),
+          naming: namingPolicy(config),
         }
       : undefined,
   }
@@ -596,7 +615,9 @@ function registerTools(ctx, config) {
                 .map((x) => x.trim())
                 .filter(Boolean)
             : undefined
+        checkName(name, listPanes(), pane.id)
         const saved = setName(pane.id, name, input?.role, caps)
+        rememberPane(resolveTarget(pane.id))
         return {
           content: JSON.stringify(
             {
@@ -807,11 +828,11 @@ function registerTools(ctx, config) {
     editor.add({
       name: "tmux_agents_launch",
       description:
-        "Запустить нового OpenCode-агента в tmux (новое окно или pane), задать имя, роль и capabilities и при желании сразу отправить init_prompt. Новый агент сразу виден в list/roster и получает индикацию состояния.",
+        "Запустить нового OpenCode-агента в tmux. Если пользователь не задал имя, опусти name: плагин выберет свободное имя по политике и вернёт его в name. Для поручений используй возвращённое имя.",
       input: {
         type: "object",
         properties: {
-          name: { type: "string", description: "Имя нового агента, например Синеглазка" },
+          name: { type: "string", description: "Необязательное имя, явно заданное пользователем" },
           role: { type: "string", description: "Роль (по умолчанию agent)" },
           capabilities: { type: "array", items: { type: "string" }, description: "Умения/возможности" },
           directory: { type: "string", description: "Каталог запуска (по умолчанию — текущий) " },
@@ -820,15 +841,17 @@ function registerTools(ctx, config) {
           session: { type: "string", description: "tmux-сессия для mode=window (по умолчанию текущая)" },
           init_prompt: { type: "string", description: "Начальное сообщение/задача, отправить агенту после старта" },
         },
-        required: ["name"],
         additionalProperties: false,
       },
       execute: async (input, toolCtx) => {
         const directory =
           input?.directory || toolCtx?.directory || ctx?.location?.directory || process.cwd()
         const role = input?.role || "agent"
+        const panes = listPanes()
+        const name = input?.name?.trim() || namePool(panes, listRegistry(), config).next()
+        checkName(name, panes)
         const launched = launchAgentWindow({
-          name: input.name,
+          name,
           role,
           capabilities: Array.isArray(input?.capabilities) ? input.capabilities : undefined,
           directory,
@@ -837,6 +860,7 @@ function registerTools(ctx, config) {
           targetPane: process.env.TMUX_PANE,
           mode: input?.mode || "window",
         })
+        rememberPane(resolveTarget(launched.paneId))
         if (input?.init_prompt) {
           // Дать TUI подняться, затем отправить стартовую задачу.
           const deadline = Date.now() + 15000
@@ -882,7 +906,7 @@ function registerTools(ctx, config) {
         type: "object",
         properties: {
           target: { type: "string", description: "Имя, id pane (%2) или подстрока title/path" },
-          name: { type: "string", description: "Имя агента (если не задано — оставить текущее)" },
+          name: { type: "string", description: "Без name сохраняется текущее имя, для безымянной панели действует политика имён" },
           role: { type: "string", description: "Роль агента" },
           capabilities: { type: "array", items: { type: "string" }, description: "Capabilities" },
           init_prompt: { type: "string", description: "Начальное сообщение/задача" },
@@ -891,9 +915,15 @@ function registerTools(ctx, config) {
         additionalProperties: false,
       },
       execute: async (input) => {
-        const pane = resolveTarget(input.target)
-        const name = input?.name || pane.name
-        if (!name) throw new Error("у pane нет имени; укажи name")
+        const panes = listPanes()
+        const pane = resolveTarget(input.target, panes)
+        const existing = input?.name?.trim() || pane.name
+        const identity = existing
+          ? { name: existing }
+          : paneIdentity(pane, namePool(panes, listRegistry(), config))
+        const { name } = identity
+        checkName(name, panes, pane.id)
+        const role = input?.role ?? identity.role ?? (pane.role || "agent")
         const caps = Array.isArray(input?.capabilities)
           ? input.capabilities
           : input?.capabilities !== undefined
@@ -901,8 +931,9 @@ function registerTools(ctx, config) {
                 .split(",")
                 .map((x) => x.trim())
                 .filter(Boolean)
-            : undefined
-        setName(pane.id, name, input?.role ?? pane.role ?? "agent", caps)
+            : identity.capabilities
+        setName(pane.id, name, role, caps)
+        rememberPane(resolveTarget(pane.id))
         if (input?.init_prompt) {
           await sleep(800)
           sendText(resolveTarget(pane.id), input.init_prompt)
@@ -913,7 +944,7 @@ function registerTools(ctx, config) {
               initialized: true,
               pane: pane.id,
               name,
-              role: input?.role ?? pane.role ?? "agent",
+              role,
               capabilities: caps ?? capsList(pane),
               init_prompt_sent: Boolean(input?.init_prompt),
             },
@@ -927,7 +958,7 @@ function registerTools(ctx, config) {
     editor.add({
       name: "tmux_agents_discover",
       description:
-        "Принудительно просканировать tmux и авто-зарегистрировать новые/безымянные OpenCode-pane (имя Агент-N, роль agent). Также выполняется автоматически при старте плагина и периодически (auto_register).",
+        "Найти безымянные OpenCode-панели, восстановить сохранённые имена или назначить свободные по политике имён. Уже именованные панели сохраняют адреса.",
       input: {
         type: "object",
         properties: {},
@@ -968,7 +999,7 @@ function registerTools(ctx, config) {
     editor.add({
       name: "tmux_agents_policy",
       description:
-        "Показать текущую политику делегирования (allow_any, allowed-пары, лимиты) и разрешено ли текущему агенту делегировать указанному target.",
+        "Показать политику имён (naming), делегирования и лимиты. С target проверяет, разрешено ли поручение.",
       input: {
         type: "object",
         properties: {
@@ -983,6 +1014,7 @@ function registerTools(ctx, config) {
           allowed: Array.isArray(policy.allowed) ? policy.allowed : [],
           limits: policyLimits(policy),
           notify_on_reply: policy.notify_on_reply !== false,
+          naming: namingPolicy(config),
         }
         if (input?.target) {
           const pane = resolveTarget(input.target)
@@ -1199,53 +1231,33 @@ function claimOnce(key) {
 
 const DISCOVERY_KEY = "__opencodeTmuxAgentsDiscovery"
 
-/**
- * Находит OpenCode-pane без имени и авто-регистрирует их (Агент-1, Агент-2, ...).
- * Возвращает список добавленных.
- */
+function paneIdentity(pane, pool) {
+  const reg = findRegisteredAgent({ directory: pane.path, title: pane.title })
+  const restored = reg && !pool.active.has(normalizeName(reg.name)) ? reg : null
+  return {
+    name: restored?.name || pool.next(),
+    role: restored?.role || pane.role || "agent",
+    capabilities: restored?.capabilities ?? capsList(pane),
+    restored: Boolean(restored),
+  }
+}
+
 function discoverAndRegister(config) {
   if (config?.auto_register === false) return []
-  const panes = listPanes().filter(isAgentPane)
-  const used = new Set(panes.map((p) => normalizeName(p.name)).filter(Boolean))
-  const prefix = String(config?.auto_name_prefix || "Агент")
+  const panes = listPanes()
+  const pool = namePool(panes, listRegistry(), config)
   const added = []
-  for (const pane of panes) {
+  for (const pane of panes.filter(isAgentPane)) {
     if (pane.name) {
       // синхронизируем персистентный реестр (имя/роль/caps/каталог/title)
-      upsertAgent({
-        name: pane.name,
-        role: pane.role || "",
-        capabilities: capsList(pane),
-        directory: pane.path,
-        title: pane.title,
-      })
+      rememberPane(pane)
       continue
     }
 
-    let name = ""
-    let role = pane.role || "agent"
-    let capabilities
-    let restored = false
-
-    // 1) пробуем восстановить из реестра (после потери tmux/переезда на хост)
-    const reg = findRegisteredAgent({ directory: pane.path, title: pane.title })
-    if (reg && !used.has(normalizeName(reg.name))) {
-      name = reg.name
-      role = reg.role || role
-      capabilities = reg.capabilities || []
-      restored = true
-    } else {
-      // 2) иначе — авто-имя Агент-N
-      let n = 1
-      name = `${prefix}-${n}`
-      while (used.has(normalizeName(name))) {
-        n += 1
-        name = `${prefix}-${n}`
-      }
-    }
+    const { name, role, capabilities, restored } = paneIdentity(pane, pool)
     try {
       setName(pane.id, name, role, capabilities)
-      used.add(normalizeName(name))
+      pool.active.add(normalizeName(name))
       upsertAgent({
         name,
         role,

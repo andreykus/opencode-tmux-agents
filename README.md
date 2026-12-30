@@ -18,10 +18,18 @@
 - `tmux_agents_read` — прочитать экран pane (`capture-pane` + scrollback)
 - `tmux_agents_ask` — отправить поручение и дождаться ответа (ждёт `session.idle` целевой сессии, fallback — стабилизация экрана), вернуть экран с ответом
 - `tmux_agents_delegate` / `tmux_agents_reply` / `tmux_agents_tasks` / `tmux_agents_fanout` / `tmux_agents_cancel` — структурированные задачи (см. ниже)
-- `tmux_agents_roster` / `tmux_agents_policy` — реестр агентов и политика делегирования
-- `tmux_agents_discover` — принудительный поиск/авто-регистрация новых OpenCode-pane (автоматически работает и само: watchdog каждые `discover_interval_ms`, новые безымянные pane получают имя `Агент-N` и роль `agent`)
-- `tmux_agents_launch` — запустить нового агента (новое окно/pane, каталог, имя, роль, capabilities, `init_prompt`)
+- `tmux_agents_roster` / `tmux_agents_policy` — реестр агентов, политика имён и делегирования
+- `tmux_agents_discover` — регистрация безымянных панелей при старте, каждые `discover_interval_ms` и по запросу
+- `tmux_agents_launch` — запустить нового агента (новое окно/pane, каталог, необязательное имя, роль, capabilities, `init_prompt`)
 - `tmux_agents_init` — инициализировать существующий pane как агента (имя/роль/capabilities/`init_prompt`)
+
+### Политика имён
+
+`tmux_agents_launch({ role: "executor" })` выбирает первое свободное имя: Огонёк, Зеленушка, Синеглазка, Искорка, Росинка и далее. Используйте `name` из ответа. После однословных имён идут сочетания («Тихая Ива» и другие). При исчерпании списка нужно задать имя явно. Занятыми считаются имена открытых панелей и записи `~/.local/state/opencode/tmux-agents/registry.json`, включая отключённых агентов.
+
+Для безымянной панели `init` и `discover` сначала ищут единственную сохранённую запись по каталогу и заголовку. Старые `Агент-N` не восстанавливаются. У работающих панелей сохраняются текущие имена. Явный `name` позволяет выбрать имя вручную.
+
+Проверить режим можно в `tmux_agents_policy().naming` или `tmux_agents_roster().policy.naming`. По умолчанию действует `personal`. Для прежней нумерации установите `"auto_name_prefix": "Агент"` в `~/.config/opencode/tmux-agents.json` (режим `numbered`).
 
 Имена хранятся в tmux pane option `@tmux_agents_name`; `target` в `send/read/ask/close` понимает имя без учёта регистра и ё/е. Если в окне один pane, окно tmux тоже переименовывается. Показать имена в рамке:
 

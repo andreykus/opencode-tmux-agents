@@ -4,6 +4,7 @@
  */
 
 import { execFileSync } from "node:child_process"
+import { normalizeName } from "./policy.js"
 
 const TMUX = process.env.TMUX_BIN || "tmux"
 const BUS_BUFFER = "opencode-agent-bus"
@@ -77,13 +78,6 @@ export function isAgentPane(pane) {
     String(pane?.command || "").includes("opencode") ||
     String(pane?.title || "").toUpperCase().startsWith("OC")
   )
-}
-
-function normalizeName(value) {
-  return String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .replaceAll("ё", "е")
 }
 
 export function resolveTarget(target, panes = listPanes()) {
@@ -229,6 +223,8 @@ export function launchAgentWindow({
   targetPane,
   mode = "window",
 }) {
+  const finalName = String(name ?? "").trim()
+  if (!finalName) throw new Error("Перед запуском нужно выбрать имя агента")
   const cmd = String(command || "opencode")
   const isPane = mode === "pane"
   const args = isPane
@@ -239,13 +235,12 @@ export function launchAgentWindow({
     if (target) args.push("-t", target)
   } else {
     if (targetSession) args.push("-t", targetSession)
-    if (name) args.push("-n", String(name))
+    args.push("-n", finalName)
   }
   if (directory) args.push("-c", String(directory))
   args.push(cmd)
   const paneId = tmux(args).trim()
   if (!paneId) throw new Error("tmux не вернул pane_id")
-  const finalName = String(name || "Агент").trim()
   setName(paneId, finalName, role ?? "agent", capabilities)
   return { paneId, name: finalName }
 }

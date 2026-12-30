@@ -39,7 +39,7 @@ export const DEFAULT_CONFIG = {
   recover_pending: true,
   // Авто-регистрация новых OpenCode-pane: наблюдать за pane, давать имя/роль по умолчанию.
   auto_register: true,
-  auto_name_prefix: "Агент",
+  auto_name_prefix: null, // явный префикс включает прежнюю нумерацию
   discover_interval_ms: 3000,
 }
 

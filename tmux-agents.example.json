@@ -8,7 +8,7 @@
   "indicate": true,
   "recover_pending": true,
   "auto_register": true,
-  "auto_name_prefix": "Агент",
+  "auto_name_prefix": null,
   "discover_interval_ms": 3000,
   "policy": {
     "allow_any": true,
